@@ -20,7 +20,7 @@ A small, fast, keyboard-driven Workspace and Window switcher for Xfce (X11, xfwm
 
 Window Mode (`xfjmp windows`) has no default hotkey; bind one if you want it.
 
-While a Mode is open, pressing the combo passed via `--key` moves the Selection down. `Tab` / `↓` / `Ctrl+N` also move it down, and `Shift+Tab` / `↑` / `Ctrl+P` move it up.
+While a Mode is open, pressing the combo passed via `--key` moves the Selection down. `Tab` / `↓` / `Ctrl+N` also move it down, and `Shift+Tab` / `↑` / `Ctrl+P` move it up. The Selection stops at the first and last entries; it doesn't wrap around.
 
 ## Behaviour
 

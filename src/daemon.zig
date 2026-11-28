@@ -398,19 +398,26 @@ pub const Daemon = struct {
         return m.targets.items[m.shown[pos]] == .heading;
     }
 
-    /// Moves the Selection by `delta` selectable rows, wrapping and
-    /// skipping headings.
+    /// Moves the Selection by `delta` selectable rows, skipping headings.
+    /// It stops at the first and last entries rather than wrapping.
     fn move(self: *Daemon, delta: isize) void {
         const m = &(self.mode orelse return);
-        const len = m.shown.len;
-        if (len == 0) return;
-        const step: usize = if (delta > 0) 1 else len - 1;
+        if (m.shown.len == 0) return;
         var pos = m.selection;
         var steps = @abs(delta);
-        var guard: usize = 0;
-        while (steps > 0 and guard < 2 * len) : (guard += 1) {
-            pos = (pos + step) % len;
-            if (!isHeading(m, pos)) steps -= 1;
+        var candidate = pos;
+        while (steps > 0) {
+            if (delta > 0) {
+                if (candidate + 1 >= m.shown.len) break;
+                candidate += 1;
+            } else {
+                if (candidate == 0) break;
+                candidate -= 1;
+            }
+            if (!isHeading(m, candidate)) {
+                pos = candidate;
+                steps -= 1;
+            }
         }
         m.selection = pos;
         self.render();
