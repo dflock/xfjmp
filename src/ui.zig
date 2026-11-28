@@ -248,7 +248,10 @@ pub const Ui = struct {
             const row = rows[idx];
             const ty = y + row_pad + ascent;
             if (row.heading) {
-                const w = self.text(pad + border, ty, self.width, row.primary, &self.dim);
+                var w = self.text(pad + border, ty, self.width, row.primary, &self.dim);
+                if (row.secondary.len > 0) {
+                    w += 16 + self.text(pad + border + w + 16, ty, self.width, row.secondary, &self.dim);
+                }
                 const line_x = pad + border + w + 10;
                 const line_w = self.width - border - pad - line_x;
                 if (line_w > 0) c.XftDrawRect(d, &self.border_c, line_x, y + @divTrunc(self.row_h, 2), @intCast(line_w), 1);

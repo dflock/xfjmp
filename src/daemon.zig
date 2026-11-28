@@ -423,9 +423,16 @@ pub const Daemon = struct {
         var n: usize = 0;
         for (m.sections.items) |s| {
             var ranked = try core.match.rank(self.gpa, m.query.items, m.fields.items[s.start..][0..s.len], m.rank_buf);
+            var note: []const u8 = "";
             if (m.query.items.len == 0) {
-                if (s.empty_query_limit) |limit| ranked = ranked[0..@min(ranked.len, limit)];
+                if (s.empty_query_limit) |limit| {
+                    if (ranked.len > limit) {
+                        note = try std.fmt.allocPrint(m.arena.allocator(), "{d} of {d} · type to search all", .{ limit, ranked.len });
+                        ranked = ranked[0..limit];
+                    }
+                }
             }
+            if (s.heading) |h| m.rows.items[h].secondary = note;
             if (ranked.len == 0) continue;
             if (s.heading) |h| {
                 m.shown_buf[n] = h;
