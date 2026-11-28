@@ -51,7 +51,7 @@ pub const WindowHistory = struct {
         }.lessThan);
     }
 
-    fn rankOf(self: *const WindowHistory, id: WindowId) usize {
+    pub fn rankOf(self: *const WindowHistory, id: WindowId) usize {
         return std.mem.indexOfScalar(WindowId, self.ids.items, id) orelse self.ids.items.len;
     }
 };
