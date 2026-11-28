@@ -1,0 +1,78 @@
+# xfjmp plan
+
+A small, fast, keyboard-driven Workspace and Window switcher for Xfce (X11, xfwm4). See [GLOSSARY.md](GLOSSARY.md) for terminology and [docs/adr/](docs/adr/) for key decisions.
+
+## Shape
+
+- A single Zig binary that runs as a **resident daemon** plus a **short-lived client**: `xfjmp workspaces|windows|toggle [--key <combo>]`. The client sends one command over a Unix socket in `$XDG_RUNTIME_DIR` ([ADR 0001](docs/adr/0001-resident-daemon-with-socket-client.md)).
+- The daemon starts at login from an Xfce autostart entry (`~/.config/autostart/xfjmp.desktop`). If no daemon is running, the client starts one.
+- The UI is drawn by hand with **Xlib + Xft**, not Nuklear ([ADR 0002](docs/adr/0002-xlib-xft-not-nuklear.md)).
+- **Switching only.** No application launching in v1.
+- **No config file in v1.** Font, colours and size are compile-time constants. Keybindings live in Xfce keyboard shortcuts.
+
+## Default hotkeys (set in Xfce)
+
+| Hotkey              | Command                                        |
+| ------------------- | ---------------------------------------------- |
+| `Super+Space`       | `xfjmp windows --key Super+space`          |
+| `Super+Shift+Space` | `xfjmp workspaces --key Super+Shift+space` |
+| `Super+grave`       | `xfjmp toggle`                             |
+
+While a Mode is open, pressing the combo passed via `--key` moves the Selection down. `Tab` / `↓` / `Ctrl+N` also move it down, and `Shift+Tab` / `↑` / `Ctrl+P` move it up.
+
+## Behaviour
+
+### Toggle
+
+- Switches to the Previous Workspace without showing any UI.
+- Does nothing if there's no history yet.
+- If the Previous Workspace has been deleted, falls through to the next entry in Workspace History.
+- Switching to a Window on another Workspace counts as a Workspace visit, so Toggle afterwards goes back to where you came from.
+
+### Workspace Mode
+
+- Ordered by Workspace History (most recently visited first).
+- Each row shows the Workspace name, its Xfce number (1-based) and a dim list of the apps on it, e.g. `Minecraft · 3 · firefox, prismlauncher`.
+- Filtering matches the Workspace name only.
+- `Enter` switches to the Selection. `Shift+Enter` creates a new Workspace named after the query and switches to it. Plain `Enter` never creates one.
+
+### Window Mode
+
+- Ordered by Window History (most recently focused first).
+- Each row shows the Window title, the app (WM_CLASS) and the Workspace name. Filtering matches all three.
+- Includes Windows on every Workspace, minimized Windows (un-minimized when chosen) and sticky Windows (focused without changing Workspace).
+- Excludes docks, panels, the desktop and skip-taskbar Windows.
+- Choosing a Window switches to its Workspace first, then activates it.
+
+### Both Modes
+
+- When a Mode opens, the Selection is the 2nd entry, so `hotkey, Enter` flips to the most recent other entry.
+- Matching is fzf-style fuzzy subsequence matching with bonuses for word starts and consecutive characters. Exact prefix matches rank first.
+- The list is a snapshot taken when the Mode opens and doesn't update while it's open. A chosen Window that has since closed is ignored quietly.
+- The Mode appears centred on the monitor of the active Window, falling back to the pointer's monitor.
+- It closes on `Esc`, on focus loss and after any action.
+
+## History
+
+- **Workspace History** comes from watching `_NET_CURRENT_DESKTOP`, so it covers every switch, including ones made with xfwm4 keys or the pager.
+- On every `_NET_DESKTOP_NAMES` change, the history is rewritten:
+  - A reordering of names is a **Workspace Swap**, and history entries follow their Workspaces to their new positions.
+  - A single changed name is a **Workspace Rename** and keeps its index.
+- Workspace History is **saved to disk** at `$XDG_STATE_HOME/xfjmp/workspace-history` (default `~/.local/state/xfjmp/workspace-history`):
+  - One line per entry, `index<TAB>name`, most recent first.
+  - Written on every Workspace change by writing a temp file and renaming it over the old one.
+- On load, each saved entry is reconciled:
+  1. If the name still exists, use its current index. Duplicate names take the one nearest the saved index.
+  2. Otherwise, if the saved index still exists, keep it (treated as a rename).
+  3. Otherwise, drop the entry.
+- **Window History** comes from watching `_NET_ACTIVE_WINDOW` and is kept in memory only.
+
+## Engineering
+
+- Pin the latest stable Zig release in `build.zig.zon` (`minimum_zig_version`). Install it via a tarball or `mise`.
+- Link the system libX11, libXft and fontconfig dynamically.
+- The core contains no X code and is unit-tested with `zig build test`. It covers:
+  - matching and ranking
+  - Workspace History, including the swap/rename rewrite, persistence and reconciliation on load
+  - Window History
+- The X/Xft layer is a thin shell around the core and is checked by hand.
