@@ -33,7 +33,13 @@ const Section = struct {
     heading: ?usize,
     start: usize,
     len: usize,
+    /// With an empty query, show at most this many entries.
+    empty_query_limit: ?usize = null,
 };
+
+/// In Jump Mode with an empty query, only this many recent Workspaces are
+/// listed, so the Windows section stays in view; typing searches them all.
+const jump_recent_workspaces = 5;
 
 /// A Mode while it is open. Everything shown is a snapshot taken when the
 /// Mode opened, owned by `arena`. `rows`, `targets` and `fields` are
@@ -263,6 +269,7 @@ pub const Daemon = struct {
         const headed = m.kind == .jump;
         if (m.kind == .workspaces or m.kind == .jump) {
             try self.addWorkspaceSection(m, windows, if (headed) "Workspaces" else null);
+            if (headed) m.sections.items[m.sections.items.len - 1].empty_query_limit = jump_recent_workspaces;
         }
         if (m.kind == .windows or m.kind == .jump) {
             try self.addWindowSection(m, windows, if (headed) "Windows" else null);
@@ -415,7 +422,10 @@ pub const Daemon = struct {
         const m = &(self.mode orelse return);
         var n: usize = 0;
         for (m.sections.items) |s| {
-            const ranked = try core.match.rank(self.gpa, m.query.items, m.fields.items[s.start..][0..s.len], m.rank_buf);
+            var ranked = try core.match.rank(self.gpa, m.query.items, m.fields.items[s.start..][0..s.len], m.rank_buf);
+            if (m.query.items.len == 0) {
+                if (s.empty_query_limit) |limit| ranked = ranked[0..@min(ranked.len, limit)];
+            }
             if (ranked.len == 0) continue;
             if (s.heading) |h| {
                 m.shown_buf[n] = h;
