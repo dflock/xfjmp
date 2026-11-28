@@ -49,6 +49,7 @@ zig build -Doptimize=ReleaseSmall --prefix ~/.local  # installs ~/.local/bin/xfj
 | `Shift+Enter`                      | Jump/Workspace Mode: create Workspace   |
 | `Tab` / `↓` / `Ctrl+N` / `Ctrl+J`  | move Selection down                     |
 | `Shift+Tab` / `↑` / `Ctrl+P` / `Ctrl+K` | move Selection up                  |
+| `Page Down` / `Page Up`            | move Selection by a page                |
 | `Backspace`, `Ctrl+W`, `Ctrl+U`    | delete char, word, line                 |
 | `Esc`, `Ctrl+G`, click outside     | close                                   |
 

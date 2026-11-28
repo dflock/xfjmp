@@ -485,6 +485,9 @@ pub const Daemon = struct {
             .edited => try self.refilter(),
             .down => self.move(1),
             .up => self.move(-1),
+            // A page keeps one row of overlap, so you can see where you were.
+            .page_down => self.move(@intCast(@max(1, self.ui.page_rows - 1))),
+            .page_up => self.move(-@as(isize, @intCast(@max(1, self.ui.page_rows - 1)))),
             .cancel => self.closeMode(),
             .accept => self.acceptSelection(ev.time),
             .accept_create => self.createFromQuery(),

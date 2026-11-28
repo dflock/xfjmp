@@ -31,6 +31,8 @@ pub const Key = union(enum) {
     edited,
     up,
     down,
+    page_up,
+    page_down,
     accept,
     accept_create,
     cancel,
@@ -100,6 +102,8 @@ pub const Ui = struct {
     buffer: c.Pixmap = 0,
     draw: ?*c.XftDraw = null,
     visible: bool = false,
+    /// Rows the list shows at once, set when the popup opens.
+    page_rows: usize = 1,
     scroll: usize = 0,
 
     pub fn init(dpy: *c.Display, screen: c_int) !Ui {
@@ -161,6 +165,7 @@ pub const Ui = struct {
     /// of the way down, and grabs the keyboard and pointer.
     pub fn show(self: *Ui, mon: Rect, time: c.Time, rows: usize) bool {
         const visible_rows: c_int = @intCast(std.math.clamp(rows, 1, max_rows));
+        self.page_rows = @intCast(visible_rows);
         self.height = 2 * pad + self.row_h + pad / 2 + visible_rows * self.row_h + 2 * border;
         self.width = @min(popup_width, mon.w - 2 * pad);
         const x = mon.x + @divTrunc(mon.w - self.width, 2);
@@ -327,6 +332,8 @@ pub const Ui = struct {
             c.XK_Escape => return .cancel,
             c.XK_Return, c.XK_KP_Enter => return if (shift) .accept_create else .accept,
             c.XK_Down, c.XK_Tab => return .down,
+            c.XK_Page_Down, c.XK_KP_Page_Down => return .page_down,
+            c.XK_Page_Up, c.XK_KP_Page_Up => return .page_up,
             c.XK_Up, c.XK_ISO_Left_Tab => return .up,
             c.XK_BackSpace => {
                 if (ctrl) {
