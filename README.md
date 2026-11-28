@@ -54,3 +54,7 @@ zig build -Doptimize=ReleaseSmall --prefix ~/.local  # installs ~/.local/bin/xfj
 | `Esc`, `Ctrl+G`, click outside     | close                                   |
 
 Workspace History is saved in `$XDG_STATE_HOME/xfjmp/workspace-history` (default `~/.local/state/xfjmp/`).
+
+## License
+
+xfjmp is free software, licensed under the [GNU General Public License v3.0](LICENSE).
