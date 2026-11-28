@@ -2,6 +2,7 @@
 
 A small, fast, keyboard-driven Workspace and Window switcher for Xfce (X11).
 
+- **Jump Mode** (the default): fuzzy-find Workspaces and Windows in one list, under separate headings.
 - **Window Mode**: fuzzy-find any Window on any Workspace and jump to it.
 - **Workspace Mode**: fuzzy-find a Workspace by name and switch to it; `Shift+Enter` creates a new one named after your query.
 - **Toggle**: flip straight back to the Previous Workspace, with no UI.
@@ -31,9 +32,11 @@ zig build -Doptimize=ReleaseSmall --prefix ~/.local  # installs ~/.local/bin/xfj
 
    | Hotkey              | Command                                        |
    | ------------------- | ---------------------------------------------- |
-   | `Super+Space`       | `xfjmp windows --key Super+space`              |
+   | `Super+Space`       | `xfjmp jump --key Super+space`                 |
    | `Super+Shift+Space` | `xfjmp workspaces --key Super+Shift+space`     |
    | `Super+grave`       | `xfjmp toggle`                                 |
+
+   Window Mode (`xfjmp windows`) has no default hotkey; bind one if you want it.
 
    `--key` tells xfjmp which combo opened the Mode, so pressing it again moves the Selection down, Alt-Tab style.
 
@@ -43,7 +46,7 @@ zig build -Doptimize=ReleaseSmall --prefix ~/.local  # installs ~/.local/bin/xfj
 | ---------------------------------- | --------------------------------------- |
 | type                               | filter (space-separated terms)          |
 | `Enter`                            | switch to the Selection                 |
-| `Shift+Enter`                      | Workspace Mode: create Workspace        |
+| `Shift+Enter`                      | Jump/Workspace Mode: create Workspace   |
 | `Tab` / `↓` / `Ctrl+N` / `Ctrl+J`  | move Selection down                     |
 | `Shift+Tab` / `↑` / `Ctrl+P` / `Ctrl+K` | move Selection up                  |
 | `Backspace`, `Ctrl+W`, `Ctrl+U`    | delete char, word, line                 |

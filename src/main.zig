@@ -1,6 +1,7 @@
 //! xfjmp: a fast Workspace and Window switcher for Xfce.
 //!
 //!   xfjmp daemon                  run the resident daemon
+//!   xfjmp [jump] [--key COMBO]    open Jump Mode (the default)
 //!   xfjmp windows [--key COMBO]   open Window Mode
 //!   xfjmp workspaces [--key COMBO] open Workspace Mode
 //!   xfjmp toggle                  switch to the Previous Workspace
@@ -15,6 +16,7 @@ const Daemon = @import("daemon.zig").Daemon;
 
 const usage =
     \\usage: xfjmp daemon
+    \\       xfjmp [jump] [--key COMBO]
     \\       xfjmp windows [--key COMBO]
     \\       xfjmp workspaces [--key COMBO]
     \\       xfjmp toggle
@@ -23,7 +25,7 @@ const usage =
 
 pub fn main(init: std.process.Init) !void {
     const args = try init.minimal.args.toSlice(init.arena.allocator());
-    if (args.len < 2) return fail(usage);
+    if (args.len < 2) return sendToDaemon(.{ .command = .jump });
 
     const cmd = args[1];
     if (std.mem.eql(u8, cmd, "daemon")) return Daemon.run(init.gpa);
@@ -32,9 +34,11 @@ pub fn main(init: std.process.Init) !void {
         return;
     }
 
-    const command = std.meta.stringToEnum(ipc.Command, cmd) orelse return fail(usage);
+    // A leading flag means the default command, Jump.
+    const implicit = std.mem.startsWith(u8, cmd, "--");
+    const command = if (implicit) .jump else std.meta.stringToEnum(ipc.Command, cmd) orelse return fail(usage);
     var key: []const u8 = "";
-    var i: usize = 2;
+    var i: usize = if (implicit) 1 else 2;
     while (i < args.len) : (i += 1) {
         if (std.mem.eql(u8, args[i], "--key") and i + 1 < args.len) {
             i += 1;

@@ -12,7 +12,7 @@ const Allocator = std.mem.Allocator;
 
 const log = std.log.scoped(.xfjmp);
 
-const ModeKind = enum { windows, workspaces };
+const ModeKind = enum { jump, windows, workspaces };
 
 /// Set by SIGTERM/SIGINT so the loop can exit and remove the socket.
 var stop_requested = std.atomic.Value(bool).init(false);
@@ -21,20 +21,34 @@ fn requestStop(_: c_int) callconv(.c) void {
     stop_requested.store(true, .release);
 }
 
+/// What a row stands for.
+const Target = union(enum) {
+    heading,
+    workspace: u32,
+    window: xwm.Window,
+};
+
+/// A run of rows ranked together, optionally under a heading row.
+const Section = struct {
+    heading: ?usize,
+    start: usize,
+    len: usize,
+};
+
 /// A Mode while it is open. Everything shown is a snapshot taken when the
-/// Mode opened, owned by `arena`.
+/// Mode opened, owned by `arena`. `rows`, `targets` and `fields` are
+/// parallel; `shown` holds indices into them, in display order.
 const Mode = struct {
     kind: ModeKind,
     arena: std.heap.ArenaAllocator,
     advance: ui_mod.Combo,
-    rows: []ui_mod.Row,
-    fields: []const []const []const u8,
-    /// For Window Mode: the Window behind each row.
-    windows: []xwm.Window = &.{},
-    /// For Workspace Mode: the Workspace index behind each row.
-    workspaces: []u32 = &.{},
-    shown_buf: []usize,
-    shown: []usize,
+    rows: std.ArrayList(ui_mod.Row) = .empty,
+    targets: std.ArrayList(Target) = .empty,
+    fields: std.ArrayList([]const []const u8) = .empty,
+    sections: std.ArrayList(Section) = .empty,
+    shown_buf: []usize = &.{},
+    rank_buf: []usize = &.{},
+    shown: []usize = &.{},
     selection: usize = 0,
     query: std.ArrayList(u8) = .empty,
 };
@@ -151,6 +165,7 @@ pub const Daemon = struct {
                     if (prev < self.names.len) self.wm.switchWorkspace(prev, c.CurrentTime);
                 }
             },
+            .jump => try self.openMode(.jump, req.key),
             .windows => try self.openMode(.windows, req.key),
             .workspaces => try self.openMode(.workspaces, req.key),
         }
@@ -218,21 +233,21 @@ pub const Daemon = struct {
             self.closeMode();
         }
 
-        var arena: std.heap.ArenaAllocator = .init(self.gpa);
-        errdefer arena.deinit();
-        var mode: Mode = switch (kind) {
-            .windows => try self.snapshotWindows(arena.allocator()),
-            .workspaces => try self.snapshotWorkspaces(arena.allocator()),
+        var mode: Mode = .{
+            .kind = kind,
+            .arena = .init(self.gpa),
+            .advance = ui_mod.Combo.parse(self.wm.dpy, key),
         };
-        mode.arena = arena;
-        mode.advance = ui_mod.Combo.parse(self.wm.dpy, key);
-        mode.shown = mode.shown_buf[0..mode.rows.len];
-        for (mode.shown, 0..) |*s, i| s.* = i;
-        mode.selection = if (mode.rows.len > 1) 1 else 0;
+        errdefer mode.arena.deinit();
+        try self.snapshot(&mode);
         self.mode = mode;
+        self.refilter() catch |err| {
+            self.closeMode();
+            return err;
+        };
 
         const monitor = ui_mod.chooseMonitor(self.wm.dpy, self.wm.root, self.wm.activeWindow());
-        if (!self.ui.show(monitor, c.CurrentTime, mode.rows.len)) {
+        if (!self.ui.show(monitor, c.CurrentTime, self.mode.?.rows.items.len)) {
             log.err("could not grab the keyboard", .{});
             self.closeMode();
             return;
@@ -240,47 +255,47 @@ pub const Daemon = struct {
         self.render();
     }
 
-    fn snapshotWindows(self: *Daemon, arena: Allocator) !Mode {
+    /// Builds the Mode's sections and rows from the current Workspaces and
+    /// Windows. Jump Mode gets a headed section for each kind.
+    fn snapshot(self: *Daemon, m: *Mode) !void {
+        const arena = m.arena.allocator();
         const windows = try self.wm.windows(arena, self.ui.win);
-        std.sort.insertion(xwm.Window, windows, &self.win_history, struct {
-            fn lessThan(h: *const core.WindowHistory, a: xwm.Window, b: xwm.Window) bool {
-                return h.rankOf(@truncate(a.id)) < h.rankOf(@truncate(b.id));
-            }
-        }.lessThan);
-
-        const rows = try arena.alloc(ui_mod.Row, windows.len);
-        const fields = try arena.alloc([]const []const u8, windows.len);
-        for (windows, rows, fields) |w, *row, *f| {
-            const ws_name: []const u8 = if (w.workspace == xwm.sticky)
-                "all Workspaces"
-            else if (w.workspace < self.names.len)
-                self.names[w.workspace]
-            else
-                "";
-            const ws_owned = try arena.dupe(u8, ws_name);
-            row.* = .{
-                .primary = if (w.title.len > 0) w.title else w.app,
-                .secondary = try std.fmt.allocPrint(arena, "{s} · {s}", .{ w.app, ws_owned }),
-            };
-            const fs = try arena.alloc([]const u8, 3);
-            fs[0] = w.title;
-            fs[1] = w.app;
-            fs[2] = ws_owned;
-            f.* = fs;
+        const headed = m.kind == .jump;
+        if (m.kind == .workspaces or m.kind == .jump) {
+            try self.addWorkspaceSection(m, windows, if (headed) "Workspaces" else null);
         }
-        return .{
-            .kind = .windows,
-            .arena = undefined,
-            .advance = .{},
-            .rows = rows,
-            .fields = fields,
-            .windows = windows,
-            .shown_buf = try arena.alloc(usize, rows.len),
-            .shown = &.{},
-        };
+        if (m.kind == .windows or m.kind == .jump) {
+            try self.addWindowSection(m, windows, if (headed) "Windows" else null);
+        }
+        m.shown_buf = try arena.alloc(usize, m.rows.items.len);
+        m.rank_buf = try arena.alloc(usize, m.rows.items.len);
     }
 
-    fn snapshotWorkspaces(self: *Daemon, arena: Allocator) !Mode {
+    fn addRow(m: *Mode, row: ui_mod.Row, target: Target, fields: []const []const u8) !void {
+        const arena = m.arena.allocator();
+        try m.rows.append(arena, row);
+        try m.targets.append(arena, target);
+        try m.fields.append(arena, fields);
+    }
+
+    fn beginSection(m: *Mode, heading: ?[]const u8) !Section {
+        var section: Section = .{ .heading = null, .start = 0, .len = 0 };
+        if (heading) |h| {
+            section.heading = m.rows.items.len;
+            try addRow(m, .{ .primary = h, .secondary = "", .heading = true }, .heading, &.{});
+        }
+        section.start = m.rows.items.len;
+        return section;
+    }
+
+    fn endSection(m: *Mode, section: *Section) !void {
+        section.len = m.rows.items.len - section.start;
+        try m.sections.append(m.arena.allocator(), section.*);
+    }
+
+    /// Workspaces in Workspace History order, then any never visited.
+    fn addWorkspaceSection(self: *Daemon, m: *Mode, windows: []const xwm.Window, heading: ?[]const u8) !void {
+        const arena = m.arena.allocator();
         const count: u32 = @intCast(self.names.len);
         const order = try arena.alloc(u32, count);
         var n: usize = 0;
@@ -298,11 +313,9 @@ pub const Daemon = struct {
             }
         }
 
-        // Apps on each Workspace, for the dim column.
-        const windows = try self.wm.windows(arena, self.ui.win);
-        const rows = try arena.alloc(ui_mod.Row, count);
-        const fields = try arena.alloc([]const []const u8, count);
-        for (order, rows, fields) |idx, *row, *f| {
+        var section = try beginSection(m, heading);
+        for (order) |idx| {
+            // Apps on this Workspace, for the dim column.
             var apps: std.ArrayList([]const u8) = .empty;
             for (windows) |w| {
                 if (w.workspace != idx or w.app.len == 0) continue;
@@ -314,27 +327,45 @@ pub const Daemon = struct {
             }
             const name = try arena.dupe(u8, self.names[idx]);
             const app_list = try std.mem.join(arena, ", ", apps.items);
-            row.* = .{
-                .primary = name,
-                .secondary = if (app_list.len > 0)
-                    try std.fmt.allocPrint(arena, "{d} · {s}", .{ idx + 1, app_list })
-                else
-                    try std.fmt.allocPrint(arena, "{d}", .{idx + 1}),
-            };
-            const fs = try arena.alloc([]const u8, 1);
-            fs[0] = name;
-            f.* = fs;
+            const secondary = if (app_list.len > 0)
+                try std.fmt.allocPrint(arena, "{d} · {s}", .{ idx + 1, app_list })
+            else
+                try std.fmt.allocPrint(arena, "{d}", .{idx + 1});
+            const fields = try arena.alloc([]const u8, 1);
+            fields[0] = name;
+            try addRow(m, .{ .primary = name, .secondary = secondary }, .{ .workspace = idx }, fields);
         }
-        return .{
-            .kind = .workspaces,
-            .arena = undefined,
-            .advance = .{},
-            .rows = rows,
-            .fields = fields,
-            .workspaces = order,
-            .shown_buf = try arena.alloc(usize, rows.len),
-            .shown = &.{},
-        };
+        try endSection(m, &section);
+    }
+
+    /// Windows in Window History order, then the rest in client-list order.
+    fn addWindowSection(self: *Daemon, m: *Mode, windows_in: []xwm.Window, heading: ?[]const u8) !void {
+        const arena = m.arena.allocator();
+        const windows = try arena.dupe(xwm.Window, windows_in);
+        std.sort.insertion(xwm.Window, windows, &self.win_history, struct {
+            fn lessThan(h: *const core.WindowHistory, a: xwm.Window, b: xwm.Window) bool {
+                return h.rankOf(@truncate(a.id)) < h.rankOf(@truncate(b.id));
+            }
+        }.lessThan);
+
+        var section = try beginSection(m, heading);
+        for (windows) |w| {
+            const ws_name: []const u8 = if (w.workspace == xwm.sticky)
+                "all Workspaces"
+            else if (w.workspace < self.names.len)
+                try arena.dupe(u8, self.names[w.workspace])
+            else
+                "";
+            const fields = try arena.alloc([]const u8, 3);
+            fields[0] = w.title;
+            fields[1] = w.app;
+            fields[2] = ws_name;
+            try addRow(m, .{
+                .primary = if (w.title.len > 0) w.title else w.app,
+                .secondary = try std.fmt.allocPrint(arena, "{s} · {s}", .{ w.app, ws_name }),
+            }, .{ .window = w }, fields);
+        }
+        try endSection(m, &section);
     }
 
     fn closeMode(self: *Daemon) void {
@@ -349,26 +380,78 @@ pub const Daemon = struct {
     fn render(self: *Daemon) void {
         const m = &(self.mode orelse return);
         const prompt = switch (m.kind) {
+            .jump => "Jump",
             .windows => "Window",
             .workspaces => "Workspace",
         };
-        self.ui.render(prompt, m.query.items, m.rows, m.shown, m.selection);
+        self.ui.render(prompt, m.query.items, m.rows.items, m.shown, m.selection);
     }
 
+    fn isHeading(m: *const Mode, pos: usize) bool {
+        return m.targets.items[m.shown[pos]] == .heading;
+    }
+
+    /// Moves the Selection by `delta` selectable rows, wrapping and
+    /// skipping headings.
     fn move(self: *Daemon, delta: isize) void {
         const m = &(self.mode orelse return);
-        if (m.shown.len == 0) return;
-        const len: isize = @intCast(m.shown.len);
-        const sel: isize = @intCast(m.selection);
-        m.selection = @intCast(@mod(sel + delta, len));
+        const len = m.shown.len;
+        if (len == 0) return;
+        const step: usize = if (delta > 0) 1 else len - 1;
+        var pos = m.selection;
+        var steps = @abs(delta);
+        var guard: usize = 0;
+        while (steps > 0 and guard < 2 * len) : (guard += 1) {
+            pos = (pos + step) % len;
+            if (!isHeading(m, pos)) steps -= 1;
+        }
+        m.selection = pos;
         self.render();
     }
 
+    /// Re-ranks every section against the query. Each section is ranked
+    /// on its own; a heading is shown only above a non-empty section.
     fn refilter(self: *Daemon) !void {
         const m = &(self.mode orelse return);
-        m.shown = try core.match.rank(self.gpa, m.query.items, m.fields, m.shown_buf);
-        m.selection = if (m.query.items.len == 0 and m.shown.len > 1) 1 else 0;
+        var n: usize = 0;
+        for (m.sections.items) |s| {
+            const ranked = try core.match.rank(self.gpa, m.query.items, m.fields.items[s.start..][0..s.len], m.rank_buf);
+            if (ranked.len == 0) continue;
+            if (s.heading) |h| {
+                m.shown_buf[n] = h;
+                n += 1;
+            }
+            for (ranked) |r| {
+                m.shown_buf[n] = s.start + r;
+                n += 1;
+            }
+        }
+        m.shown = m.shown_buf[0..n];
+        m.selection = defaultSelection(m);
         self.render();
+    }
+
+    /// With a query: the first match. Without one: the 2nd entry of the
+    /// last section — the Previous Window in Jump and Window Mode, the
+    /// Previous Workspace in Workspace Mode — else the first entry.
+    fn defaultSelection(m: *const Mode) usize {
+        var first: ?usize = null;
+        for (0..m.shown.len) |pos| {
+            if (!isHeading(m, pos)) {
+                first = pos;
+                break;
+            }
+        }
+        if (m.query.items.len == 0 and m.sections.items.len > 0) {
+            const last = m.sections.items[m.sections.items.len - 1];
+            var seen: usize = 0;
+            for (m.shown, 0..) |row, pos| {
+                if (row < last.start or row >= last.start + last.len) continue;
+                seen += 1;
+                if (seen == 2) return pos;
+            }
+        }
+        return first orelse 0;
     }
 
     fn keyPressed(self: *Daemon, ev: *c.XKeyEvent) !void {
@@ -379,38 +462,39 @@ pub const Daemon = struct {
             .down => self.move(1),
             .up => self.move(-1),
             .cancel => self.closeMode(),
-            .accept => self.accept_selection(ev.time, false),
-            .accept_create => self.accept_selection(ev.time, true),
+            .accept => self.acceptSelection(ev.time),
+            .accept_create => self.createFromQuery(),
         }
     }
 
-    fn accept_selection(self: *Daemon, time: c.Time, create: bool) void {
+    /// Shift+Enter in Jump or Workspace Mode: a new Workspace named after the query.
+    fn createFromQuery(self: *Daemon) void {
         const m = &(self.mode orelse return);
-        switch (m.kind) {
-            .workspaces => {
-                if (create) {
-                    const name = std.mem.trim(u8, m.query.items, " ");
-                    if (name.len == 0) return;
-                    const owned = self.gpa.dupe(u8, name) catch return;
-                    defer self.gpa.free(owned);
-                    const new_index: u32 = @intCast(self.names.len);
-                    self.closeMode();
-                    self.wm.createWorkspace(self.gpa, owned) catch |err| {
-                        log.err("creating Workspace: {t}", .{err});
-                        return;
-                    };
-                    self.pending_switch = new_index;
-                    return;
-                }
-                if (m.shown.len == 0) return;
-                const idx = m.workspaces[m.shown[m.selection]];
-                self.closeMode();
+        if (m.kind == .windows) return self.acceptSelection(c.CurrentTime);
+        const name = std.mem.trim(u8, m.query.items, " ");
+        if (name.len == 0) return;
+        const owned = self.gpa.dupe(u8, name) catch return;
+        defer self.gpa.free(owned);
+        const new_index: u32 = @intCast(self.names.len);
+        self.closeMode();
+        self.wm.createWorkspace(self.gpa, owned) catch |err| {
+            log.err("creating Workspace: {t}", .{err});
+            return;
+        };
+        self.pending_switch = new_index;
+    }
+
+    fn acceptSelection(self: *Daemon, time: c.Time) void {
+        const m = &(self.mode orelse return);
+        if (m.shown.len == 0) return;
+        const target = m.targets.items[m.shown[m.selection]];
+        self.closeMode();
+        switch (target) {
+            .heading => {},
+            .workspace => |idx| {
                 if (idx != self.current and idx < self.names.len) self.wm.switchWorkspace(idx, time);
             },
-            .windows => {
-                if (m.shown.len == 0) return;
-                const w = m.windows[m.shown[m.selection]];
-                self.closeMode();
+            .window => |w| {
                 if (!self.wm.windowExists(self.gpa, w.id)) return;
                 if (w.workspace != xwm.sticky and w.workspace != self.current) {
                     self.wm.switchWorkspace(w.workspace, time);

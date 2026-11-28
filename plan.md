@@ -4,7 +4,7 @@ A small, fast, keyboard-driven Workspace and Window switcher for Xfce (X11, xfwm
 
 ## Shape
 
-- A single Zig binary that runs as a **resident daemon** plus a **short-lived client**: `xfjmp workspaces|windows|toggle [--key <combo>]`. The client sends one command over a Unix socket in `$XDG_RUNTIME_DIR` ([ADR 0001](docs/adr/0001-resident-daemon-with-socket-client.md)).
+- A single Zig binary that runs as a **resident daemon** plus a **short-lived client**: `xfjmp [jump|windows|workspaces|toggle] [--key <combo>]` (`jump` when no command is given). The client sends one command over a Unix socket in `$XDG_RUNTIME_DIR` ([ADR 0001](docs/adr/0001-resident-daemon-with-socket-client.md)).
 - The daemon starts at login from an Xfce autostart entry (`~/.config/autostart/xfjmp.desktop`). If no daemon is running, the client starts one.
 - The UI is drawn by hand with **Xlib + Xft**, not Nuklear ([ADR 0002](docs/adr/0002-xlib-xft-not-nuklear.md)).
 - **Switching only.** No application launching in v1.
@@ -14,9 +14,11 @@ A small, fast, keyboard-driven Workspace and Window switcher for Xfce (X11, xfwm
 
 | Hotkey              | Command                                        |
 | ------------------- | ---------------------------------------------- |
-| `Super+Space`       | `xfjmp windows --key Super+space`          |
+| `Super+Space`       | `xfjmp jump --key Super+space`             |
 | `Super+Shift+Space` | `xfjmp workspaces --key Super+Shift+space` |
 | `Super+grave`       | `xfjmp toggle`                             |
+
+Window Mode (`xfjmp windows`) has no default hotkey; bind one if you want it.
 
 While a Mode is open, pressing the combo passed via `--key` moves the Selection down. `Tab` / `↓` / `Ctrl+N` also move it down, and `Shift+Tab` / `↑` / `Ctrl+P` move it up.
 
@@ -36,6 +38,14 @@ While a Mode is open, pressing the combo passed via `--key` moves the Selection 
 - Filtering matches the Workspace name only.
 - `Enter` switches to the Selection. `Shift+Enter` creates a new Workspace named after the query and switches to it. Plain `Enter` never creates one.
 
+### Jump Mode (the default)
+
+- Lists Workspaces and Windows together, under a "Workspaces" heading followed by a "Windows" heading. Headings are never selectable, and a heading with no matches below it is hidden.
+- Each section is filtered and ranked on its own, so matches never compete across kinds. With an empty query each section is in its most-recently-used order.
+- Workspace rows look and match as in Workspace Mode; Window rows look and match as in Window Mode.
+- With an empty query, the Selection is the Previous Window (the 2nd entry under "Windows"), so `Super+Space, Enter` flips back like Alt-Tab. Once you type, the Selection is the first match.
+- `Enter` acts on the Selection. `Shift+Enter` creates a new Workspace named after the query, as in Workspace Mode.
+
 ### Window Mode
 
 - Ordered by Window History (most recently focused first).
@@ -44,9 +54,9 @@ While a Mode is open, pressing the combo passed via `--key` moves the Selection 
 - Excludes docks, panels, the desktop and skip-taskbar Windows.
 - Choosing a Window switches to its Workspace first, then activates it.
 
-### Both Modes
+### All Modes
 
-- When a Mode opens, the Selection is the 2nd entry, so `hotkey, Enter` flips to the most recent other entry.
+- When Workspace or Window Mode opens, the Selection is the 2nd entry, so `hotkey, Enter` flips to the most recent other entry.
 - Matching is fzf-style fuzzy subsequence matching with bonuses for word starts and consecutive characters. Exact prefix matches rank first.
 - The list is a snapshot taken when the Mode opens and doesn't update while it's open. A chosen Window that has since closed is ignored quietly.
 - The Mode appears centred on the monitor of the active Window, falling back to the pointer's monitor.

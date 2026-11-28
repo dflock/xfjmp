@@ -38,6 +38,10 @@ The launcher prompt that lists and filters Workspaces only.
 **Window Mode**:
 The launcher prompt that lists and filters Windows only.
 
+**Jump Mode**:
+The default launcher prompt, listing Workspaces and Windows together under separate "Workspaces" and "Windows" headings.
+_Avoid_: Unified mode, combined mode
+
 **Toggle**:
 The headless action that switches straight to the Previous Workspace without showing any UI.
 _Avoid_: Back, flip

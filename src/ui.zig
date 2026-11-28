@@ -22,6 +22,8 @@ const border = 1;
 pub const Row = struct {
     primary: []const u8,
     secondary: []const u8,
+    /// A section heading: drawn dim with a rule, never selectable.
+    heading: bool = false,
 };
 
 pub const Key = union(enum) {
@@ -231,6 +233,10 @@ pub const Ui = struct {
         if (selection < self.scroll) self.scroll = selection;
         if (selection >= self.scroll + max_rows) self.scroll = selection + 1 - max_rows;
         if (self.scroll > shown.len) self.scroll = 0;
+        // Keep a heading in view above the first entry of its section.
+        if (self.scroll > 0 and rows[shown[self.scroll - 1]].heading and selection < self.scroll - 1 + max_rows) {
+            self.scroll -= 1;
+        }
 
         const list_y = pad + border + self.row_h + pad / 2;
         const end = @min(shown.len, self.scroll + max_rows);
@@ -241,6 +247,13 @@ pub const Ui = struct {
             }
             const row = rows[idx];
             const ty = y + row_pad + ascent;
+            if (row.heading) {
+                const w = self.text(pad + border, ty, self.width, row.primary, &self.dim);
+                const line_x = pad + border + w + 10;
+                const line_w = self.width - border - pad - line_x;
+                if (line_w > 0) c.XftDrawRect(d, &self.border_c, line_x, y + @divTrunc(self.row_h, 2), @intCast(line_w), 1);
+                continue;
+            }
             const avail = self.width - 2 * (pad + border);
             const primary_max = if (row.secondary.len > 0) @divTrunc(avail * 2, 3) else avail;
             const used = self.text(pad + border, ty, primary_max, row.primary, &self.fg);

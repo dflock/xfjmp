@@ -4,7 +4,7 @@
 const std = @import("std");
 const c = @import("c");
 
-pub const Command = enum { windows, workspaces, toggle };
+pub const Command = enum { jump, windows, workspaces, toggle };
 
 pub const Request = struct {
     command: Command,
