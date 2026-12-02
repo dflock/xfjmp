@@ -53,6 +53,17 @@ fn startsWithIgnoreCase(haystack: []const u8, needle: []const u8) bool {
 /// Scores one term against one field, or null if the term is not a
 /// case-insensitive subsequence of the field.
 pub fn scoreTerm(term: []const u8, field_full: []const u8) ?Score {
+    return scoreField(term, field_full, false);
+}
+
+/// The lowest score a prefix match can get, above any fuzzy match's.
+const min_prefix_score = prefix_bonus - 1000;
+comptime {
+    std.debug.assert(min_prefix_score > max_term_len * (match_score + word_start_bonus + consecutive_bonus) + first_char_bonus);
+}
+
+/// As `scoreTerm`, but if `prefix_only`, only a prefix match is scored.
+fn scoreField(term: []const u8, field_full: []const u8, prefix_only: bool) ?Score {
     if (term.len == 0) return 0;
     if (term.len > max_term_len) return null;
     const field = field_full[0..@min(field_full.len, max_field_len)];
@@ -63,33 +74,40 @@ pub fn scoreTerm(term: []const u8, field_full: []const u8) ?Score {
         const len_penalty: Score = @intCast(@min(field_full.len, 1000));
         return prefix_bonus + @as(Score, @intCast(term.len)) * match_score - len_penalty;
     }
+    if (prefix_only) return null;
 
-    // Most fields can't match, so rule them out before the DP. `first` is
-    // where term[0] first appears; nothing before it can matter.
-    var first: usize = 0;
+    // Most fields can't match, so rule them out before the DP. `earliest[i]`
+    // is the first place term[0..=i] fits; term[i] can't go before it.
+    var earliest: [max_term_len]usize = undefined;
     var matched: usize = 0;
     for (field, 0..) |fc, j| {
         if (lower(fc) != lower(term[matched])) continue;
-        if (matched == 0) first = j;
+        earliest[matched] = j;
         matched += 1;
         if (matched == term.len) break;
     }
     if (matched < term.len) return null;
-    // Nor can anything after the last place the term's last character appears.
-    var end = field.len;
-    while (lower(field[end - 1]) != lower(term[term.len - 1])) end -= 1;
+    // Nothing can go after the last place the term's last character appears.
+    var last = field.len - 1;
+    while (lower(field[last]) != lower(term[term.len - 1])) last -= 1;
 
-    // DP over (term index, field index). best[j] = best score of matching
-    // term[0..=i] with term[i] placed exactly at field[j]; null if impossible.
+    // DP over (term index, field index). cur[j] = best score of matching
+    // term[0..=i] with term[i] placed exactly at field[j]; neg_inf if
+    // impossible. Row i covers only [start, end), where term[i] could go.
     const neg_inf = std.math.minInt(Score) / 2;
-    var prev_row: [max_field_len]Score = undefined;
-    var cur_row: [max_field_len]Score = undefined;
+    var rows: [2][max_field_len]Score = undefined;
+    var best: Score = neg_inf;
 
-    for (0..term.len) |i| {
-        const tc = lower(term[i]);
-        // Best of prev_row[k] - gap*(j-k-1) for k < j-1, carried forward.
+    for (term, 0..) |term_char, i| {
+        const tc = lower(term_char);
+        const prev: []const Score = &rows[(i + 1) % 2];
+        const cur: []Score = &rows[i % 2];
+        const start = if (i == 0) earliest[0] else earliest[i - 1] + 1;
+        const end = last + 1 - (term.len - 1 - i);
+        // Best of prev[k] - gap*(j-k-1) for k < j-1, carried forward.
         var running: Score = neg_inf;
-        for (first..end) |j| {
+        best = neg_inf;
+        for (start..end) |j| {
             var s: Score = neg_inf;
             if (lower(field[j]) == tc) {
                 var bonus: Score = match_score;
@@ -97,28 +115,21 @@ pub fn scoreTerm(term: []const u8, field_full: []const u8) ?Score {
                 if (i == 0) {
                     if (j == 0) bonus += first_char_bonus;
                     s = bonus - @as(Score, @intCast(j)) * gap_penalty;
-                } else if (j > first) {
-                    const consecutive = if (prev_row[j - 1] > neg_inf)
-                        prev_row[j - 1] + consecutive_bonus
-                    else
-                        neg_inf;
-                    const gapped = running;
-                    const base = @max(consecutive, gapped);
+                } else {
+                    const consecutive = if (prev[j - 1] > neg_inf) prev[j - 1] + consecutive_bonus else neg_inf;
+                    const base = @max(consecutive, running);
                     if (base > neg_inf) s = base + bonus;
                 }
+                best = @max(best, s);
             }
-            if (i > 0 and j > first) {
-                // Extend the running max to include prev_row[j-1] for the next column.
+            if (i > 0) {
+                // Extend the running max to include prev[j-1] for the next column.
                 running = if (running > neg_inf) running - gap_penalty else neg_inf;
-                if (prev_row[j - 1] > neg_inf) running = @max(running, prev_row[j - 1] - gap_penalty);
+                if (prev[j - 1] > neg_inf) running = @max(running, prev[j - 1] - gap_penalty);
             }
-            cur_row[j] = s;
+            cur[j] = s;
         }
-        @memcpy(prev_row[first..end], cur_row[first..end]);
     }
-
-    var best: Score = neg_inf;
-    for (prev_row[first..end]) |s| best = @max(best, s);
     return if (best > neg_inf) best else null;
 }
 
@@ -130,7 +141,9 @@ pub fn scoreFields(query: []const u8, fields: []const []const u8) ?Score {
     while (terms.next()) |term| {
         var best: ?Score = null;
         for (fields) |field| {
-            if (scoreTerm(term, field)) |s| {
+            // A prefix match can only be beaten by another.
+            const settled = best != null and best.? >= min_prefix_score;
+            if (scoreField(term, field, settled)) |s| {
                 if (best == null or s > best.?) best = s;
             }
         }
@@ -148,15 +161,28 @@ pub fn rank(
     candidates: []const []const []const u8,
     out: []usize,
 ) ![]usize {
-    std.debug.assert(out.len >= candidates.len);
+    return rankAmong(gpa, query, candidates, null, out);
+}
+
+/// Like `rank`, but considers only the candidates indexed by `subset`.
+fn rankAmong(
+    gpa: std.mem.Allocator,
+    query: []const u8,
+    candidates: []const []const []const u8,
+    subset: ?[]const usize,
+    out: []usize,
+) ![]usize {
+    const count = if (subset) |s| s.len else candidates.len;
+    std.debug.assert(out.len >= count);
     // Each key is the inverted score, then the index, so sorting the keys
     // gives best first with ties in their original order.
-    const keys = try gpa.alloc(u64, candidates.len);
+    const keys = try gpa.alloc(u64, count);
     defer gpa.free(keys);
 
     var n: usize = 0;
-    for (candidates, 0..) |fields, i| {
-        if (scoreFields(query, fields)) |s| {
+    for (0..count) |pos| {
+        const i = if (subset) |s| s[pos] else pos;
+        if (scoreFields(query, candidates[i])) |s| {
             const inverted = @as(u32, @bitCast(s)) ^ 0x7fff_ffff;
             keys[n] = @as(u64, inverted) << 32 | @as(u32, @intCast(i));
             n += 1;
@@ -166,6 +192,39 @@ pub fn rank(
     for (keys[0..n], out[0..n]) |key, *o| o.* = @as(u32, @truncate(key));
     return out[0..n];
 }
+
+/// Ranks one list of candidates as a query is typed. Adding to a query can
+/// only lose matches, so when it extends the last one, only the last
+/// matches are scored again.
+pub const Narrowing = struct {
+    query: std.ArrayList(u8) = .empty,
+    matches: std.ArrayList(usize) = .empty,
+    started: bool = false,
+
+    /// As `rank`; `candidates` must be the same list on every call.
+    pub fn rank(
+        self: *Narrowing,
+        gpa: std.mem.Allocator,
+        query: []const u8,
+        candidates: []const []const []const u8,
+        out: []usize,
+    ) ![]usize {
+        const extends = self.started and std.mem.startsWith(u8, query, self.query.items);
+        const ranked = try rankAmong(gpa, query, candidates, if (extends) self.matches.items else null, out);
+        self.started = false;
+        self.query.clearRetainingCapacity();
+        try self.query.appendSlice(gpa, query);
+        self.matches.clearRetainingCapacity();
+        try self.matches.appendSlice(gpa, ranked);
+        self.started = true;
+        return ranked;
+    }
+
+    pub fn deinit(self: *Narrowing, gpa: std.mem.Allocator) void {
+        self.query.deinit(gpa);
+        self.matches.deinit(gpa);
+    }
+};
 
 const testing = std.testing;
 
@@ -317,4 +376,44 @@ test "ranking is best first, with ties in their original order" {
     const candidates = [_][]const []const u8{ &.{far}, &.{"ax"}, &.{nearer}, &.{"none"}, &.{"xa"}, &.{"bx"}, &.{"xb"}, &.{far} };
     var out: [candidates.len]usize = undefined;
     try testing.expectEqualSlices(usize, &.{ 4, 6, 1, 5, 2, 0, 7 }, try rank(testing.allocator, "x", &candidates, &out));
+}
+
+test "narrowing agrees with a full rank as a query is edited at random" {
+    var prng: std.Random.DefaultPrng = .init(2);
+    const r = prng.random();
+    const alphabet = "abc d-";
+    var bufs: [60][2][12]u8 = undefined;
+    var fields: [60][2][]const u8 = undefined;
+    var candidates: [60][]const []const u8 = undefined;
+    for (&bufs, &fields, &candidates) |*b, *f, *cand| {
+        for (b, f) |*text, *field| {
+            for (text) |*ch| ch.* = alphabet[r.uintLessThan(usize, alphabet.len)];
+            field.* = text[0..r.uintAtMost(usize, text.len)];
+        }
+        cand.* = f;
+    }
+    var narrowing: Narrowing = .{};
+    defer narrowing.deinit(testing.allocator);
+    var query: [8]u8 = undefined;
+    var len: usize = 0;
+    var got: [60]usize = undefined;
+    var want: [60]usize = undefined;
+    var nonempty: usize = 0;
+    for (0..20_000) |_| {
+        switch (r.uintLessThan(u8, 10)) {
+            0 => len = 0,
+            1, 2 => len -|= 1,
+            else => if (len < query.len) {
+                query[len] = alphabet[r.uintLessThan(usize, alphabet.len)];
+                len += 1;
+            },
+        }
+        // Like an empty query in Jump Mode, some edits never reach the ranker.
+        if (r.uintLessThan(u8, 8) == 0) continue;
+        const a = try narrowing.rank(testing.allocator, query[0..len], &candidates, &got);
+        const b = try rank(testing.allocator, query[0..len], &candidates, &want);
+        try testing.expectEqualSlices(usize, b, a);
+        if (len > 2 and a.len > 0) nonempty += 1;
+    }
+    try testing.expect(nonempty > 1000);
 }

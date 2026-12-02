@@ -39,10 +39,11 @@ While a Mode is open, `Tab` / `↓` / `Ctrl+N` move the Selection down, and `Shi
 
 ### Jump Mode (the default)
 
-- Lists Workspaces and Windows together, under a "Workspaces" heading followed by a "Windows" heading. Headings are never selectable, and a heading with no matches below it is hidden.
+- Lists Workspaces, Windows and Applications together, under "Workspaces", "Windows" and "Applications" headings, in that order. Headings are never selectable, and a heading with no matches below it is hidden.
 - Each section is filtered and ranked on its own, so matches never compete across kinds. With an empty query each section is in its most-recently-used order.
 - With an empty query, only the 5 most recently visited Workspaces are listed, so the Windows section stays in view. Typing searches all Workspaces. When the list is cut short, the heading says so, e.g. `Workspaces  5 of 13 · type to search all`.
-- Workspace rows look and match as in Workspace Mode; Window rows look and match as in Window Mode.
+- With an empty query, no Applications are listed. Their heading still appears at the end, as `Applications  type to search`, and scrolls into view with the last Window.
+- Application rows look and match as in Launch Mode. Workspace rows look and match as in Workspace Mode; Window rows look and match as in Window Mode.
 - With an empty query, the Selection is the Previous Window (the 2nd entry under "Windows"), so `Super+Space, Enter` flips back like Alt-Tab. Once you type, the Selection is the first match.
 - `Enter` acts on the Selection. `Shift+Enter` creates a new Workspace named after the query, as in Workspace Mode.
 

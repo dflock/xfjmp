@@ -195,10 +195,14 @@ pub const Ui = struct {
 
         // Keep the Selection in view.
         if (selection < self.scroll) self.scroll = selection;
-        if (selection >= self.scroll + max_rows) self.scroll = selection + 1 - max_rows;
+        // A heading that ends the list can't be selected, so it comes into
+        // view with the entry before it.
+        var lowest = selection;
+        if (selection + 2 == shown.len and rows[shown[selection + 1]].heading) lowest += 1;
+        if (lowest >= self.scroll + max_rows) self.scroll = lowest + 1 - max_rows;
         if (self.scroll > shown.len) self.scroll = 0;
         // Keep a heading in view above the first entry of its section.
-        if (self.scroll > 0 and rows[shown[self.scroll - 1]].heading and selection < self.scroll - 1 + max_rows) {
+        if (self.scroll > 0 and rows[shown[self.scroll - 1]].heading and lowest < self.scroll - 1 + max_rows) {
             self.scroll -= 1;
         }
 

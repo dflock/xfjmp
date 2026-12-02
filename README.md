@@ -2,7 +2,7 @@
 
 A small, fast, keyboard-driven Workspace and Window switcher, and application launcher, for Xfce (X11).
 
-- **Jump Mode** (the default): fuzzy-find Workspaces and Windows in one list, under separate headings.
+- **Jump Mode** (the default): fuzzy-find Workspaces, Windows and Applications in one list, under separate headings. Applications are listed once you type.
 - **Window Mode**: fuzzy-find any Window on any Workspace and jump to it.
 - **Workspace Mode**: fuzzy-find a Workspace by name and switch to it; `Shift+Enter` creates a new one named after your query.
 - **Launch Mode**: fuzzy-find an installed Application and start it.

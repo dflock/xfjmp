@@ -23,6 +23,14 @@ import time
 
 WORKSPACES, WINDOWS, APPS = 13, 40, 300
 QUERY = "firefox"
+WORDS = ("Text Terminal Image Viewer Firefox Web Browser Settings Manager Disk File Music Network Monitor Archive "
+         "Video Player Office Writer Calculator").split()
+
+
+def word(n):
+    return WORDS[(n * 7919 + n // 20 * 31) % len(WORDS)]
+
+
 
 
 def wait_for(what, check, timeout=20):
@@ -52,8 +60,9 @@ def outer(args):
         os.mkdir(apps)
         for i in range(APPS):
             with open(os.path.join(apps, f"app{i:03}.desktop"), "w") as f:
-                f.write(f"[Desktop Entry]\nType=Application\nName={'Firefox' if i % 30 == 0 else 'Editor'} {i}\n"
-                        f"GenericName=Text Tool {i}\nKeywords=text;edit;web;browser;notes;\nExec=/bin/true\n"
+                f.write(f"[Desktop Entry]\nType=Application\nName={word(i)} {word(i + 11)} {i}\n"
+                        f"GenericName={word(i + 3)} {word(i + 5)}\n"
+                        f"Keywords={';'.join(word(i + k) for k in (1, 2, 4, 6, 8, 9))};\nExec=/bin/true\n"
                         + "".join(f"Comment[l{n}]=A translated comment of ordinary length\n" for n in range(40)))
         # The D-Bus services (xfconfd) still come from the system directories.
         env["XDG_DATA_DIRS"] = os.path.join(root, "none")

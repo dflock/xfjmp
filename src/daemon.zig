@@ -40,6 +40,43 @@ const Section = struct {
     len: usize,
     /// With an empty query, show at most this many entries.
     empty_query_limit: ?usize = null,
+    ranker: core.match.Narrowing = .{},
+};
+
+/// Every Application's row, in Application History order. Kept ready made,
+/// so that opening a Mode only has to copy it.
+const AppRows = struct {
+    arena: std.heap.ArenaAllocator,
+    rows: []const ui_mod.Row = &.{},
+    targets: []const Target = &.{},
+    fields: []const []const []const u8 = &.{},
+
+    fn build(gpa: Allocator, apps: []const apps_mod.App, history: *const core.AppHistory) !AppRows {
+        var arena_state: std.heap.ArenaAllocator = .init(gpa);
+        errdefer arena_state.deinit();
+        const arena = arena_state.allocator();
+        const ids = try arena.alloc([]const u8, apps.len);
+        for (apps, ids) |app, *id| id.* = app.id;
+        const order = try history.order(arena, ids);
+
+        const rows = try arena.alloc(ui_mod.Row, apps.len);
+        const targets = try arena.alloc(Target, apps.len);
+        const fields = try arena.alloc([]const []const u8, apps.len);
+        for (order, rows, targets, fields) |i, *row, *target, *f| {
+            const app = apps[i];
+            row.* = .{
+                .primary = app.name,
+                .secondary = if (app.generic_name.len > 0) app.generic_name else app.id,
+            };
+            target.* = .{ .app = app };
+            f.* = try arena.dupe([]const u8, &.{ app.name, app.generic_name, app.keywords });
+        }
+        return .{ .arena = arena_state, .rows = rows, .targets = targets, .fields = fields };
+    }
+
+    fn deinit(self: *AppRows) void {
+        self.arena.deinit();
+    }
 };
 
 /// In Jump Mode with an empty query, only this many recent Workspaces are
@@ -75,6 +112,7 @@ pub const Daemon = struct {
     win_history: core.WindowHistory,
     apps: Apps,
     app_history: core.AppHistory,
+    app_rows: AppRows,
     app_state_file: StateFile,
     mode: ?Mode = null,
     /// Index of a Workspace being created, to switch to once it exists.
@@ -116,6 +154,7 @@ pub const Daemon = struct {
             .win_history = .init(gpa),
             .apps = .empty(gpa),
             .app_history = .init(gpa),
+            .app_rows = .{ .arena = .init(gpa) },
             .app_state_file = try StateFile.init(gpa, "application-history"),
         };
         defer self.deinit();
@@ -134,6 +173,7 @@ pub const Daemon = struct {
         if (Apps.scan(gpa)) |apps| {
             self.apps = apps;
         } else |err| log.err("scanning Applications: {t}", .{err});
+        self.rebuildAppRows();
 
         try self.loop();
     }
@@ -145,6 +185,7 @@ pub const Daemon = struct {
         self.win_history.deinit();
         self.apps.deinit();
         self.app_history.deinit();
+        self.app_rows.deinit();
         self.app_state_file.deinit(self.gpa);
         self.state_file.deinit(self.gpa);
     }
@@ -255,6 +296,14 @@ pub const Daemon = struct {
         self.state_file.write(w.written()) catch |err| log.err("saving Workspace History: {t}", .{err});
     }
 
+    fn rebuildAppRows(self: *Daemon) void {
+        const rows = AppRows.build(self.gpa, self.apps.list, &self.app_history) catch |err| {
+            return log.err("listing Applications: {t}", .{err});
+        };
+        self.app_rows.deinit();
+        self.app_rows = rows;
+    }
+
     fn saveAppHistory(self: *Daemon) void {
         var w: std.Io.Writer.Allocating = .init(self.gpa);
         defer w.deinit();
@@ -303,7 +352,9 @@ pub const Daemon = struct {
         if (m.kind == .windows or m.kind == .jump) {
             try self.addWindowSection(m, windows, if (headed) "Windows" else null);
         }
-        if (m.kind == .launch) try self.addAppSection(m, null);
+        if (m.kind == .launch or m.kind == .jump) {
+            try self.addAppSection(m, if (headed) "Applications" else null);
+        }
         m.shown_buf = try arena.alloc(usize, m.rows.items.len);
         m.rank_buf = try arena.alloc(usize, m.rows.items.len);
     }
@@ -408,18 +459,12 @@ pub const Daemon = struct {
     /// Applications in Application History order, then the rest by name.
     fn addAppSection(self: *Daemon, m: *Mode, heading: ?[]const u8) !void {
         const arena = m.arena.allocator();
-        const apps = self.apps.list;
-        const ids = try arena.alloc([]const u8, apps.len);
-        for (apps, ids) |app, *id| id.* = app.id;
-
         var section = try beginSection(m, heading);
-        for (try self.app_history.order(arena, ids)) |i| {
-            const app = apps[i];
-            try addRow(m, .{
-                .primary = app.name,
-                .secondary = if (app.generic_name.len > 0) app.generic_name else app.id,
-            }, .{ .app = app }, try arena.dupe([]const u8, &.{ app.name, app.generic_name, app.keywords }));
-        }
+        try m.rows.appendSlice(arena, self.app_rows.rows);
+        try m.targets.appendSlice(arena, self.app_rows.targets);
+        try m.fields.appendSlice(arena, self.app_rows.fields);
+        // Jump Mode only says they're there until you type.
+        if (heading != null) section.empty_query_limit = 0;
         try endSection(m, &section);
     }
 
@@ -473,23 +518,28 @@ pub const Daemon = struct {
     }
 
     /// Re-ranks every section against the query. Each section is ranked
-    /// on its own; a heading is shown only above a non-empty section.
+    /// on its own; a heading is shown only above a non-empty section, or
+    /// with a note that typing will fill it.
     fn refilter(self: *Daemon) !void {
         const m = &(self.mode orelse return);
         var n: usize = 0;
-        for (m.sections.items) |s| {
-            var ranked = try core.match.rank(self.gpa, m.query.items, m.fields.items[s.start..][0..s.len], m.rank_buf);
+        for (m.sections.items) |*s| {
+            const limit = if (m.query.items.len == 0) s.empty_query_limit else null;
             var note: []const u8 = "";
-            if (m.query.items.len == 0) {
-                if (s.empty_query_limit) |limit| {
-                    if (ranked.len > limit) {
-                        note = try std.fmt.allocPrint(m.arena.allocator(), "{d} of {d} · type to search all", .{ limit, ranked.len });
-                        ranked = ranked[0..limit];
+            var ranked: []const usize = &.{};
+            if (limit == 0) {
+                if (s.len > 0) note = "type to search";
+            } else {
+                ranked = try s.ranker.rank(m.arena.allocator(), m.query.items, m.fields.items[s.start..][0..s.len], m.rank_buf);
+                if (limit) |l| {
+                    if (ranked.len > l) {
+                        note = try std.fmt.allocPrint(m.arena.allocator(), "{d} of {d} · type to search all", .{ l, ranked.len });
+                        ranked = ranked[0..l];
                     }
                 }
             }
             if (s.heading) |h| m.rows.items[h].secondary = note;
-            if (ranked.len == 0) continue;
+            if (ranked.len == 0 and note.len == 0) continue;
             if (s.heading) |h| {
                 m.shown_buf[n] = h;
                 n += 1;
@@ -505,7 +555,7 @@ pub const Daemon = struct {
     }
 
     /// With a query: the first match. Without one: the 2nd entry of the
-    /// last section — the Previous Window in Jump and Window Mode, the
+    /// last section that lists any — the Previous Window in Jump and Window Mode, the
     /// Previous Workspace in Workspace Mode — else the first entry. Launch
     /// Mode has no "current" entry to skip, so it starts at the first.
     fn defaultSelection(m: *const Mode) usize {
@@ -517,7 +567,9 @@ pub const Daemon = struct {
             }
         }
         if (m.query.items.len == 0 and m.kind != .launch and m.sections.items.len > 0) {
-            const last = m.sections.items[m.sections.items.len - 1];
+            var i = m.sections.items.len - 1;
+            while (i > 0 and (m.sections.items[i].len == 0 or m.sections.items[i].empty_query_limit == 0)) i -= 1;
+            const last = m.sections.items[i];
             var seen: usize = 0;
             for (m.shown, 0..) |row, pos| {
                 if (row < last.start or row >= last.start + last.len) continue;
@@ -582,6 +634,7 @@ pub const Daemon = struct {
                 apps_mod.launch(app.path) catch |err| return log.err("launching {s}: {t}", .{ app.id, err });
                 self.app_history.launched(app.id) catch return;
                 self.saveAppHistory();
+                self.rebuildAppRows();
             },
         }
     }

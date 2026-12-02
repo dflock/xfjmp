@@ -4,10 +4,11 @@ pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
 
+    // The core runs on every key press, so a small build still makes it fast.
     const core = b.addModule("core", .{
         .root_source_file = b.path("src/core/root.zig"),
         .target = target,
-        .optimize = optimize,
+        .optimize = if (optimize == .small) .fast else optimize,
     });
 
     const c = b.addTranslateC(.{
@@ -44,7 +45,7 @@ pub fn build(b: *std.Build) void {
     const bench_core = b.createModule(.{
         .root_source_file = b.path("src/core/root.zig"),
         .target = target,
-        .optimize = .ReleaseSmall,
+        .optimize = .ReleaseFast,
     });
     const bench_c = c.createModule();
     const bench_apps = b.createModule(.{

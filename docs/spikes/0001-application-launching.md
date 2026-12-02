@@ -135,7 +135,7 @@ These are now in [GLOSSARY.md](../../GLOSSARY.md):
    - Scan at daemon startup.
    - Run `compare.py`; only daemon startup should change.
 4. **Launch Mode, `gio launch` and Application History:** done. run `compare.py`; Jump, Window and Workspace Mode must not change at all.
-5. **Applications in Jump Mode**, including the empty `type to search` heading, with the chosen fields and re-scoring only the previous matches: run `compare.py`, which checks the per-keystroke budget.
+5. **Applications in Jump Mode** (done), including the empty `type to search` heading, with the chosen fields and re-scoring only the previous matches: run `compare.py`, which checks the per-keystroke budget.
 6. **inotify refresh and `Ctrl+R`.**
 
 ## Decisions (agreed 2026-12-02)
