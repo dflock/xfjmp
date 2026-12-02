@@ -64,6 +64,21 @@ pub fn scoreTerm(term: []const u8, field_full: []const u8) ?Score {
         return prefix_bonus + @as(Score, @intCast(term.len)) * match_score - len_penalty;
     }
 
+    // Most fields can't match, so rule them out before the DP. `first` is
+    // where term[0] first appears; nothing before it can matter.
+    var first: usize = 0;
+    var matched: usize = 0;
+    for (field, 0..) |fc, j| {
+        if (lower(fc) != lower(term[matched])) continue;
+        if (matched == 0) first = j;
+        matched += 1;
+        if (matched == term.len) break;
+    }
+    if (matched < term.len) return null;
+    // Nor can anything after the last place the term's last character appears.
+    var end = field.len;
+    while (lower(field[end - 1]) != lower(term[term.len - 1])) end -= 1;
+
     // DP over (term index, field index). best[j] = best score of matching
     // term[0..=i] with term[i] placed exactly at field[j]; null if impossible.
     const neg_inf = std.math.minInt(Score) / 2;
@@ -74,7 +89,7 @@ pub fn scoreTerm(term: []const u8, field_full: []const u8) ?Score {
         const tc = lower(term[i]);
         // Best of prev_row[k] - gap*(j-k-1) for k < j-1, carried forward.
         var running: Score = neg_inf;
-        for (0..field.len) |j| {
+        for (first..end) |j| {
             var s: Score = neg_inf;
             if (lower(field[j]) == tc) {
                 var bonus: Score = match_score;
@@ -82,7 +97,7 @@ pub fn scoreTerm(term: []const u8, field_full: []const u8) ?Score {
                 if (i == 0) {
                     if (j == 0) bonus += first_char_bonus;
                     s = bonus - @as(Score, @intCast(j)) * gap_penalty;
-                } else if (j > 0) {
+                } else if (j > first) {
                     const consecutive = if (prev_row[j - 1] > neg_inf)
                         prev_row[j - 1] + consecutive_bonus
                     else
@@ -92,18 +107,18 @@ pub fn scoreTerm(term: []const u8, field_full: []const u8) ?Score {
                     if (base > neg_inf) s = base + bonus;
                 }
             }
-            if (i > 0 and j > 0) {
+            if (i > 0 and j > first) {
                 // Extend the running max to include prev_row[j-1] for the next column.
                 running = if (running > neg_inf) running - gap_penalty else neg_inf;
                 if (prev_row[j - 1] > neg_inf) running = @max(running, prev_row[j - 1] - gap_penalty);
             }
             cur_row[j] = s;
         }
-        @memcpy(prev_row[0..field.len], cur_row[0..field.len]);
+        @memcpy(prev_row[first..end], cur_row[first..end]);
     }
 
     var best: Score = neg_inf;
-    for (prev_row[0..field.len]) |s| best = @max(best, s);
+    for (prev_row[first..end]) |s| best = @max(best, s);
     return if (best > neg_inf) best else null;
 }
 
@@ -146,7 +161,7 @@ pub fn rank(
         }
     }
     const result = out[0..n];
-    std.sort.insertion(usize, result, scores, struct {
+    std.sort.block(usize, result, scores, struct {
         fn lessThan(s: []Score, a: usize, b: usize) bool {
             return s[a] > s[b];
         }
@@ -216,4 +231,80 @@ test "rank with empty query keeps input order" {
     var out: [2]usize = undefined;
     const r = try rank(testing.allocator, "", &candidates, &out);
     try testing.expectEqualSlices(usize, &.{ 0, 1 }, r);
+}
+
+/// The plain DP over the whole field, which `scoreTerm` must agree with.
+fn referenceScoreTerm(term: []const u8, field_full: []const u8) ?Score {
+    if (term.len == 0) return 0;
+    if (term.len > max_term_len) return null;
+    const field = field_full[0..@min(field_full.len, max_field_len)];
+    if (term.len > field.len) return null;
+
+    if (startsWithIgnoreCase(field_full, term)) {
+        // Shorter fields rank higher among prefix matches.
+        const len_penalty: Score = @intCast(@min(field_full.len, 1000));
+        return prefix_bonus + @as(Score, @intCast(term.len)) * match_score - len_penalty;
+    }
+
+    // DP over (term index, field index). best[j] = best score of matching
+    // term[0..=i] with term[i] placed exactly at field[j]; null if impossible.
+    const neg_inf = std.math.minInt(Score) / 2;
+    var prev_row: [max_field_len]Score = undefined;
+    var cur_row: [max_field_len]Score = undefined;
+
+    for (0..term.len) |i| {
+        const tc = lower(term[i]);
+        // Best of prev_row[k] - gap*(j-k-1) for k < j-1, carried forward.
+        var running: Score = neg_inf;
+        for (0..field.len) |j| {
+            var s: Score = neg_inf;
+            if (lower(field[j]) == tc) {
+                var bonus: Score = match_score;
+                if (isWordStart(field, j)) bonus += word_start_bonus;
+                if (i == 0) {
+                    if (j == 0) bonus += first_char_bonus;
+                    s = bonus - @as(Score, @intCast(j)) * gap_penalty;
+                } else if (j > 0) {
+                    const consecutive = if (prev_row[j - 1] > neg_inf)
+                        prev_row[j - 1] + consecutive_bonus
+                    else
+                        neg_inf;
+                    const gapped = running;
+                    const base = @max(consecutive, gapped);
+                    if (base > neg_inf) s = base + bonus;
+                }
+            }
+            if (i > 0 and j > 0) {
+                // Extend the running max to include prev_row[j-1] for the next column.
+                running = if (running > neg_inf) running - gap_penalty else neg_inf;
+                if (prev_row[j - 1] > neg_inf) running = @max(running, prev_row[j - 1] - gap_penalty);
+            }
+            cur_row[j] = s;
+        }
+        @memcpy(prev_row[0..field.len], cur_row[0..field.len]);
+    }
+
+    var best: Score = neg_inf;
+    for (prev_row[0..field.len]) |s| best = @max(best, s);
+    return if (best > neg_inf) best else null;
+}
+
+test "scores agree with the plain DP on random input" {
+    var prng: std.Random.DefaultPrng = .init(1);
+    const r = prng.random();
+    const alphabet = "abAB -c1";
+    var matches: usize = 0;
+    for (0..200_000) |_| {
+        var tb: [5]u8 = undefined;
+        var fb: [300]u8 = undefined;
+        const term = tb[0..r.uintAtMost(usize, tb.len)];
+        const max_len: usize = if (r.uintLessThan(u8, 20) == 0) fb.len else 14;
+        const field = fb[0..r.uintAtMost(usize, max_len)];
+        for (term) |*ch| ch.* = alphabet[r.uintLessThan(usize, alphabet.len)];
+        for (field) |*ch| ch.* = alphabet[r.uintLessThan(usize, alphabet.len)];
+        const got = scoreTerm(term, field);
+        try testing.expectEqual(referenceScoreTerm(term, field), got);
+        if (got != null and term.len > 1) matches += 1;
+    }
+    try testing.expect(matches > 10_000);
 }
