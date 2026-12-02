@@ -21,7 +21,7 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
-NOT_GATED = {"startup-to-first-frame", "rss-kib"}
+NOT_GATED = {"startup-to-first-frame", "scan-apps", "rss-kib"}
 
 
 def run_json(cmd, cwd):

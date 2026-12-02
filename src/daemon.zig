@@ -8,6 +8,7 @@ const xwm = @import("xwm.zig");
 const ipc = @import("ipc.zig");
 const ui_mod = @import("ui.zig");
 const trace = @import("trace.zig");
+const Apps = @import("apps.zig").Apps;
 const StateFile = @import("state_file.zig").StateFile;
 const Allocator = std.mem.Allocator;
 
@@ -69,6 +70,7 @@ pub const Daemon = struct {
     current: u32,
     ws_history: core.WorkspaceHistory,
     win_history: core.WindowHistory,
+    apps: Apps,
     mode: ?Mode = null,
     /// Index of a Workspace being created, to switch to once it exists.
     pending_switch: ?u32 = null,
@@ -107,6 +109,7 @@ pub const Daemon = struct {
             .current = wm.currentWorkspace(),
             .ws_history = .init(gpa),
             .win_history = .init(gpa),
+            .apps = .empty(gpa),
         };
         defer self.deinit();
 
@@ -118,6 +121,10 @@ pub const Daemon = struct {
         const active = self.wm.activeWindow();
         if (active != 0) try self.win_history.focus(@truncate(active));
 
+        if (Apps.scan(gpa)) |apps| {
+            self.apps = apps;
+        } else |err| log.err("scanning Applications: {t}", .{err});
+
         try self.loop();
     }
 
@@ -126,6 +133,7 @@ pub const Daemon = struct {
         xwm.freeNames(self.gpa, self.names);
         self.ws_history.deinit();
         self.win_history.deinit();
+        self.apps.deinit();
         self.state_file.deinit(self.gpa);
     }
 

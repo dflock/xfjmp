@@ -1,3 +1,5 @@
+#define _DEFAULT_SOURCE
+#define _XOPEN_SOURCE 700
 #include <X11/Xlib.h>
 #include <X11/Xatom.h>
 #include <X11/Xutil.h>
@@ -18,3 +20,5 @@
 #include <signal.h>
 #include <locale.h>
 #include <time.h>
+#include <dirent.h>
+#include <ftw.h>

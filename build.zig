@@ -46,6 +46,16 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = .ReleaseSmall,
     });
+    const bench_c = c.createModule();
+    const bench_apps = b.createModule(.{
+        .root_source_file = b.path("src/apps.zig"),
+        .target = target,
+        .optimize = .ReleaseSmall,
+        .imports = &.{
+            .{ .name = "core", .module = bench_core },
+            .{ .name = "c", .module = bench_c },
+        },
+    });
     const bench = b.addExecutable(.{ .name = "xfjmp-bench", .root_module = b.createModule(.{
         .root_source_file = b.path("perf/bench.zig"),
         .target = target,
@@ -53,7 +63,8 @@ pub fn build(b: *std.Build) void {
         .link_libc = true,
         .imports = &.{
             .{ .name = "core", .module = bench_core },
-            .{ .name = "c", .module = c.createModule() },
+            .{ .name = "apps", .module = bench_apps },
+            .{ .name = "c", .module = bench_c },
         },
     }) });
     const bench_build = b.step("bench-build", "Build the micro-benchmarks");

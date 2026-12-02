@@ -87,5 +87,7 @@ fn spawnDaemon() !void {
 }
 
 test {
-    _ = ipc;
+    _ = @import("apps.zig");
+    _ = @import("ipc.zig");
+    _ = @import("state_file.zig");
 }

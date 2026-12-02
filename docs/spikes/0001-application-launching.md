@@ -129,13 +129,14 @@ These are now in [GLOSSARY.md](../../GLOSSARY.md):
 ## Plan, in order
 
 1. **Perf suite and baseline:** done (tag `perf-baseline`).
-2. **Application scan (`src/core/desktop_entry.zig`, `src/apps.zig`):**
+2. **Matcher speed-up:** done. Ranking is about 80% faster in `zig build bench`, with unchanged scores.
+3. **Application scan (`src/core/desktop_entry.zig`, `src/apps.zig`):** done.
    - Parse entries and pick localised names, with unit tests for the spec's edge cases.
    - Scan at daemon startup.
    - Run `compare.py`; only daemon startup should change.
-3. **Launch Mode, `gio launch` and Application History:** run `compare.py`; Jump, Window and Workspace Mode must not change at all.
-4. **Applications in Jump Mode**, including the empty `type to search` heading, with the chosen fields and re-scoring only the previous matches: run `compare.py`, which checks the per-keystroke budget.
-5. **inotify refresh and `Ctrl+R`.**
+4. **Launch Mode, `gio launch` and Application History:** run `compare.py`; Jump, Window and Workspace Mode must not change at all.
+5. **Applications in Jump Mode**, including the empty `type to search` heading, with the chosen fields and re-scoring only the previous matches: run `compare.py`, which checks the per-keystroke budget.
+6. **inotify refresh and `Ctrl+R`.**
 
 ## Decisions (agreed 2026-12-02)
 

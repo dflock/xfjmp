@@ -4,6 +4,7 @@
 const std = @import("std");
 const c = @import("c");
 const core = @import("core");
+const Apps = @import("apps").Apps;
 
 const samples = 1000;
 const warmup = 100;
@@ -53,6 +54,35 @@ fn benchRank(gpa: std.mem.Allocator, name: []const u8, candidates: []const []con
     report(name, &times);
 }
 
+/// Scanning a directory of 300 entries, each with 40 translated lines.
+fn benchScan(gpa: std.mem.Allocator, a: std.mem.Allocator) !void {
+    const root = try a.dupeSentinel(u8, "/tmp/xfjmp-bench-XXXXXX", 0);
+    if (c.mkdtemp(root.ptr) == null) return error.MkdtempFailed;
+    const dir = try std.fmt.allocPrintSentinel(a, "{s}/applications", .{root}, 0);
+    _ = c.mkdir(dir, 0o755);
+    const paths = try a.alloc([:0]const u8, 300);
+    for (paths, 0..) |*path, i| {
+        path.* = try std.fmt.allocPrintSentinel(a, "{s}/app{d}.desktop", .{ dir, i }, 0);
+        const f = c.fopen(path.*, "w") orelse return error.OpenFailed;
+        _ = c.fputs(try std.fmt.allocPrintSentinel(a, "[Desktop Entry]\nType=Application\nName={s} {d}\nGenericName={s}\nKeywords=a;b;c;\nExec=true\nTryExec=sh\n", .{ word(i), i, word(i + 3) }, 0), f);
+        for (0..40) |l| _ = c.fputs(try std.fmt.allocPrintSentinel(a, "Comment[l{d}]=A translated comment of ordinary length\n", .{l}, 0), f);
+        _ = c.fclose(f);
+    }
+    var times: [200]u64 = undefined;
+    for (0..10 + times.len) |i| {
+        const t0 = now();
+        var apps = try Apps.scanDirs(gpa, &.{root}, .{ .desktops = "XFCE", .locale = .parse("en_GB.UTF-8") }, "/usr/local/bin:/usr/bin:/bin");
+        const elapsed = now() - t0;
+        if (apps.list.len != paths.len) return error.WrongCount;
+        apps.deinit();
+        if (i >= 10) times[i - 10] = elapsed;
+    }
+    for (paths) |p| _ = c.unlink(p);
+    _ = c.rmdir(dir);
+    _ = c.rmdir(root);
+    report("scan-apps", &times);
+}
+
 pub fn main() !void {
     const gpa = std.heap.c_allocator;
     var arena_state: std.heap.ArenaAllocator = .init(gpa);
@@ -82,4 +112,5 @@ pub fn main() !void {
     try benchRank(gpa, "rank-workspaces", workspaces);
     try benchRank(gpa, "rank-windows", windows);
     try benchRank(gpa, "rank-apps", apps);
+    try benchScan(gpa, a);
 }
