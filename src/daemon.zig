@@ -251,7 +251,10 @@ pub const Daemon = struct {
                 try self.keyPressed(&ev.xkey);
                 if (self.mode != null) trace.drawn(self.wm.dpy);
             },
-            c.Expose => if (ev.xexpose.count == 0) self.render(),
+            c.Expose => if (ev.xexpose.count == 0) {
+                self.ui.invalidate();
+                self.render();
+            },
             c.ButtonPress => if (self.mode != null and self.ui.isOutside(&ev.xbutton)) self.closeMode(),
             c.FocusOut => if (self.mode != null and ev.xfocus.mode == c.NotifyNormal and ev.xfocus.detail != c.NotifyInferior) self.closeMode(),
             else => {},

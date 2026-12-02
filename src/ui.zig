@@ -40,6 +40,20 @@ pub const Key = union(enum) {
 
 const Color = c.XftColor;
 
+/// What one visible row position holds.
+const Slot = struct {
+    content: union(enum) { nothing, no_matches, row: usize } = .nothing,
+    selected: bool = false,
+    /// A heading's note changes; compared by address, as the Mode never
+    /// reuses the memory of an old one.
+    note: []const u8 = "",
+
+    fn same(a: Slot, b: Slot) bool {
+        return std.meta.eql(a.content, b.content) and a.selected == b.selected and
+            a.note.ptr == b.note.ptr and a.note.len == b.note.len;
+    }
+};
+
 pub const Ui = struct {
     dpy: *c.Display,
     screen: c_int,
@@ -59,6 +73,9 @@ pub const Ui = struct {
     width: c_int = popup_width,
     height: c_int = 0,
     buffer: c.Pixmap = 0,
+    /// What each row of the buffer shows, unless `stale`.
+    slots: [max_rows]Slot = @splat(.{}),
+    stale: bool = true,
     draw: ?*c.XftDraw = null,
     visible: bool = false,
     /// Rows the list shows at once, set when the popup opens.
@@ -134,6 +151,7 @@ pub const Ui = struct {
         _ = c.XMapRaised(self.dpy, self.win);
         self.visible = true;
         self.scroll = 0;
+        self.stale = true;
 
         // The hotkey's own grab may still be active while the key is held,
         // so retry for up to half a second, like dmenu does.
@@ -179,11 +197,27 @@ pub const Ui = struct {
         return ev.window != self.win or ev.x < 0 or ev.y < 0 or ev.x >= self.width or ev.y >= self.height;
     }
 
+    /// Makes the next render redraw everything.
+    pub fn invalidate(self: *Ui) void {
+        self.stale = true;
+    }
+
     pub fn render(self: *Ui, prompt: []const u8, query: []const u8, rows: []const Row, shown: []const usize, selection: usize) void {
         if (!self.visible) return;
-        const d = self.draw;
-        c.XftDrawRect(d, &self.border_c, 0, 0, @intCast(self.width), @intCast(self.height));
-        c.XftDrawRect(d, &self.bg, border, border, @intCast(self.width - 2 * border), @intCast(self.height - 2 * border));
+        const list_y = pad + border + self.row_h + pad / 2;
+        const inner_w = self.width - 2 * border;
+        const whole = self.stale;
+        self.stale = false;
+        if (whole) {
+            self.slots = @splat(.{});
+            self.fill(&self.bg, border, border, inner_w, self.height - 2 * border);
+            self.fill(&self.border_c, 0, 0, self.width, border);
+            self.fill(&self.border_c, 0, self.height - border, self.width, border);
+            self.fill(&self.border_c, 0, 0, border, self.height);
+            self.fill(&self.border_c, self.width - border, 0, border, self.height);
+        } else {
+            self.fill(&self.bg, border, border, inner_w, list_y - border);
+        }
 
         // Query line.
         const ascent = self.font.*.ascent;
@@ -191,7 +225,7 @@ pub const Ui = struct {
         const text_y = pad + border + row_pad + ascent;
         x += self.text(x, text_y, 1000, prompt, &self.prompt_c) + 8;
         x += self.text(x, text_y, self.width - x - pad, query, &self.fg);
-        c.XftDrawRect(d, &self.fg, x + 1, text_y - ascent, 2, @intCast(ascent + self.font.*.descent));
+        self.fill(&self.fg, x + 1, text_y - ascent, 2, ascent + self.font.*.descent);
 
         // Keep the Selection in view.
         if (selection < self.scroll) self.scroll = selection;
@@ -206,40 +240,77 @@ pub const Ui = struct {
             self.scroll -= 1;
         }
 
-        const list_y = pad + border + self.row_h + pad / 2;
-        const end = @min(shown.len, self.scroll + max_rows);
-        for (shown[self.scroll..end], self.scroll..) |idx, i| {
-            const y: c_int = list_y + @as(c_int, @intCast(i - self.scroll)) * self.row_h;
-            if (i == selection) {
-                c.XftDrawRect(d, &self.sel_bg, border + pad / 2, y, @intCast(self.width - 2 * border - pad), @intCast(self.row_h));
+        // Redraw only the rows that differ from what's there.
+        const visible = shown[self.scroll..@min(shown.len, self.scroll + max_rows)];
+        var changed: [max_rows]bool = @splat(false);
+        for (&self.slots, &changed, 0..) |*slot, *ch, i| {
+            const now: Slot = if (i < visible.len) .{
+                .content = .{ .row = visible[i] },
+                .selected = self.scroll + i == selection,
+                .note = rows[visible[i]].secondary,
+            } else if (i == 0) .{ .content = .no_matches } else .{};
+            if (slot.same(now)) continue;
+            slot.* = now;
+            ch.* = true;
+            const y: c_int = list_y + @as(c_int, @intCast(i)) * self.row_h;
+            self.fill(&self.bg, border, y, inner_w, @min(self.row_h, self.height - border - y));
+            switch (now.content) {
+                .nothing => {},
+                .no_matches => _ = self.text(pad + border, y + row_pad + ascent, self.width, "No matches", &self.dim),
+                .row => |idx| self.drawRow(rows[idx], y, now.selected),
             }
-            const row = rows[idx];
-            const ty = y + row_pad + ascent;
-            if (row.heading) {
-                var w = self.text(pad + border, ty, self.width, row.primary, &self.dim);
-                if (row.secondary.len > 0) {
-                    w += 16 + self.text(pad + border + w + 16, ty, self.width, row.secondary, &self.dim);
-                }
-                const line_x = pad + border + w + 10;
-                const line_w = self.width - border - pad - line_x;
-                if (line_w > 0) c.XftDrawRect(d, &self.border_c, line_x, y + @divTrunc(self.row_h, 2), @intCast(line_w), 1);
-                continue;
-            }
-            const avail = self.width - 2 * (pad + border);
-            const primary_max = if (row.secondary.len > 0) @divTrunc(avail * 2, 3) else avail;
-            const used = self.text(pad + border, ty, primary_max, row.primary, &self.fg);
-            if (row.secondary.len > 0) {
-                const sx = pad + border + used + 16;
-                _ = self.text(sx, ty, pad + border + avail - sx, row.secondary, &self.dim);
-            }
-        }
-        if (shown.len == 0) {
-            _ = self.text(pad + border, list_y + row_pad + ascent, self.width, "No matches", &self.dim);
         }
 
-        const gc = c.XDefaultGC(self.dpy, self.screen);
-        _ = c.XCopyArea(self.dpy, self.buffer, self.win, gc, 0, 0, @intCast(self.width), @intCast(self.height), 0, 0);
+        if (whole) {
+            self.copy(0, self.height);
+        } else {
+            self.copy(border, list_y - border);
+            var i: usize = 0;
+            while (i < max_rows) {
+                const from = i;
+                while (i < max_rows and changed[i]) i += 1;
+                if (i > from) self.copy(list_y + @as(c_int, @intCast(from)) * self.row_h, @as(c_int, @intCast(i - from)) * self.row_h);
+                if (i == from) i += 1;
+            }
+        }
         _ = c.XFlush(self.dpy);
+    }
+
+    fn drawRow(self: *Ui, row: Row, y: c_int, selected: bool) void {
+        if (selected) self.fill(&self.sel_bg, border + pad / 2, y, self.width - 2 * border - pad, self.row_h);
+        const ty = y + row_pad + self.font.*.ascent;
+        if (row.heading) {
+            var w = self.text(pad + border, ty, self.width, row.primary, &self.dim);
+            if (row.secondary.len > 0) {
+                w += 16 + self.text(pad + border + w + 16, ty, self.width, row.secondary, &self.dim);
+            }
+            const line_x = pad + border + w + 10;
+            self.fill(&self.border_c, line_x, y + @divTrunc(self.row_h, 2), self.width - border - pad - line_x, 1);
+            return;
+        }
+        const avail = self.width - 2 * (pad + border);
+        const primary_max = if (row.secondary.len > 0) @divTrunc(avail * 2, 3) else avail;
+        const used = self.text(pad + border, ty, primary_max, row.primary, &self.fg);
+        if (row.secondary.len > 0) {
+            const sx = pad + border + used + 16;
+            _ = self.text(sx, ty, pad + border + avail - sx, row.secondary, &self.dim);
+        }
+    }
+
+    /// Copies a band of the back buffer to the window.
+    fn copy(self: *Ui, y: c_int, h: c_int) void {
+        const gc = c.XDefaultGC(self.dpy, self.screen);
+        _ = c.XSetGraphicsExposures(self.dpy, gc, c.False);
+        _ = c.XCopyArea(self.dpy, self.buffer, self.win, gc, 0, y, @intCast(self.width), @intCast(h), 0, y);
+    }
+
+    /// Fills a rectangle. All the colours are opaque, so this uses a plain X
+    /// fill: XftDrawRect blends, which costs the X server far more.
+    fn fill(self: *Ui, col: *const Color, x: c_int, y: c_int, w: c_int, h: c_int) void {
+        if (w <= 0 or h <= 0) return;
+        const gc = c.XDefaultGC(self.dpy, self.screen);
+        _ = c.XSetForeground(self.dpy, gc, col.pixel);
+        _ = c.XFillRectangle(self.dpy, self.buffer, gc, x, y, @intCast(w), @intCast(h));
     }
 
     fn measure(self: *Ui, s: []const u8) c_int {
