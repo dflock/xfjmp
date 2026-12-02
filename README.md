@@ -30,15 +30,13 @@ zig build -Doptimize=ReleaseSmall --prefix ~/.local  # installs ~/.local/bin/xfj
 
 2. Add keyboard shortcuts in **Settings → Keyboard → Application Shortcuts**:
 
-   | Hotkey              | Command                                        |
-   | ------------------- | ---------------------------------------------- |
-   | `Super+Space`       | `xfjmp jump --key Super+space`                 |
-   | `Super+Shift+Space` | `xfjmp workspaces --key Super+Shift+space`     |
-   | `Super+grave`       | `xfjmp toggle`                                 |
+   | Hotkey              | Command            |
+   | ------------------- | ------------------ |
+   | `Super+Space`       | `xfjmp jump`       |
+   | `Super+Shift+Space` | `xfjmp workspaces` |
+   | `Super+grave`       | `xfjmp toggle`     |
 
    Window Mode (`xfjmp windows`) has no default hotkey; bind one if you want it.
-
-   `--key` tells xfjmp which combo opened the Mode, so pressing it again moves the Selection down, Alt-Tab style.
 
 ## Keys in a Mode
 

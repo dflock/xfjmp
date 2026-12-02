@@ -1,5 +1,5 @@
 //! The Unix socket between the client and the daemon. A client sends one
-//! line, `<command>[\t<key combo>]\n`, then closes the connection.
+//! line, `<command>\n`, then closes the connection.
 
 const std = @import("std");
 const c = @import("c");
@@ -8,14 +8,11 @@ pub const Command = enum { jump, windows, workspaces, toggle };
 
 pub const Request = struct {
     command: Command,
-    /// Key combo that opened the Mode, e.g. "Super+space"; empty if none.
-    key: []const u8 = "",
 
     pub fn parse(line: []const u8) ?Request {
         const trimmed = std.mem.trimEnd(u8, line, "\r\n");
-        var it = std.mem.splitScalar(u8, trimmed, '\t');
-        const command = std.meta.stringToEnum(Command, it.next() orelse return null) orelse return null;
-        return .{ .command = command, .key = it.next() orelse "" };
+        const command = std.meta.stringToEnum(Command, trimmed) orelse return null;
+        return .{ .command = command };
     }
 };
 
@@ -88,8 +85,8 @@ pub fn listen(path: [:0]const u8) !ListenResult {
 }
 
 pub fn send(fd: c_int, req: Request) !void {
-    var buf: [256]u8 = undefined;
-    const line = try std.fmt.bufPrint(&buf, "{t}\t{s}\n", .{ req.command, req.key });
+    var buf: [32]u8 = undefined;
+    const line = try std.fmt.bufPrint(&buf, "{t}\n", .{req.command});
     var off: usize = 0;
     while (off < line.len) {
         const n = c.write(fd, line[off..].ptr, line.len - off);
@@ -113,9 +110,7 @@ pub fn receive(fd: c_int, buf: []u8) ?Request {
 }
 
 test "parse requests" {
-    const r = Request.parse("windows\tSuper+space\n").?;
-    try std.testing.expectEqual(Command.windows, r.command);
-    try std.testing.expectEqualStrings("Super+space", r.key);
-    try std.testing.expectEqual(Command.toggle, Request.parse("toggle\t\n").?.command);
+    try std.testing.expectEqual(Command.windows, Request.parse("windows\n").?.command);
+    try std.testing.expectEqual(Command.toggle, Request.parse("toggle").?.command);
     try std.testing.expect(Request.parse("bogus\n") == null);
 }

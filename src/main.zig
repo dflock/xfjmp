@@ -1,13 +1,10 @@
 //! xfjmp: a fast Workspace and Window switcher for Xfce.
 //!
-//!   xfjmp daemon                  run the resident daemon
-//!   xfjmp [jump] [--key COMBO]    open Jump Mode (the default)
-//!   xfjmp windows [--key COMBO]   open Window Mode
-//!   xfjmp workspaces [--key COMBO] open Workspace Mode
-//!   xfjmp toggle                  switch to the Previous Workspace
-//!
-//! COMBO is the hotkey bound to the command (e.g. Super+space); pressing it
-//! again while the Mode is open moves the Selection down.
+//!   xfjmp daemon       run the resident daemon
+//!   xfjmp [jump]       open Jump Mode (the default)
+//!   xfjmp windows      open Window Mode
+//!   xfjmp workspaces   open Workspace Mode
+//!   xfjmp toggle       switch to the Previous Workspace
 
 const std = @import("std");
 const c = @import("c");
@@ -16,9 +13,9 @@ const Daemon = @import("daemon.zig").Daemon;
 
 const usage =
     \\usage: xfjmp daemon
-    \\       xfjmp [jump] [--key COMBO]
-    \\       xfjmp windows [--key COMBO]
-    \\       xfjmp workspaces [--key COMBO]
+    \\       xfjmp [jump]
+    \\       xfjmp windows
+    \\       xfjmp workspaces
     \\       xfjmp toggle
     \\
 ;
@@ -34,18 +31,9 @@ pub fn main(init: std.process.Init) !void {
         return;
     }
 
-    // A leading flag means the default command, Jump.
-    const implicit = std.mem.startsWith(u8, cmd, "--");
-    const command = if (implicit) .jump else std.meta.stringToEnum(ipc.Command, cmd) orelse return fail(usage);
-    var key: []const u8 = "";
-    var i: usize = if (implicit) 1 else 2;
-    while (i < args.len) : (i += 1) {
-        if (std.mem.eql(u8, args[i], "--key") and i + 1 < args.len) {
-            i += 1;
-            key = args[i];
-        } else return fail(usage);
-    }
-    try sendToDaemon(.{ .command = command, .key = key });
+    const command = std.meta.stringToEnum(ipc.Command, cmd) orelse return fail(usage);
+    if (args.len > 2) return fail(usage);
+    try sendToDaemon(.{ .command = command });
 }
 
 fn fail(msg: []const u8) error{InvalidArguments} {

@@ -47,7 +47,6 @@ const jump_recent_workspaces = 5;
 const Mode = struct {
     kind: ModeKind,
     arena: std.heap.ArenaAllocator,
-    advance: ui_mod.Combo,
     rows: std.ArrayList(ui_mod.Row) = .empty,
     targets: std.ArrayList(Target) = .empty,
     fields: std.ArrayList([]const []const u8) = .empty,
@@ -171,9 +170,9 @@ pub const Daemon = struct {
                     if (prev < self.names.len) self.wm.switchWorkspace(prev, c.CurrentTime);
                 }
             },
-            .jump => try self.openMode(.jump, req.key),
-            .windows => try self.openMode(.windows, req.key),
-            .workspaces => try self.openMode(.workspaces, req.key),
+            .jump => try self.openMode(.jump),
+            .windows => try self.openMode(.windows),
+            .workspaces => try self.openMode(.workspaces),
         }
     }
 
@@ -230,20 +229,13 @@ pub const Daemon = struct {
 
     // ---- Modes ---------------------------------------------------------
 
-    fn openMode(self: *Daemon, kind: ModeKind, key: []const u8) !void {
-        if (self.mode) |*m| {
-            if (m.kind == kind) {
-                self.move(1);
-                return;
-            }
+    fn openMode(self: *Daemon, kind: ModeKind) !void {
+        if (self.mode) |m| {
+            if (m.kind == kind) return;
             self.closeMode();
         }
 
-        var mode: Mode = .{
-            .kind = kind,
-            .arena = .init(self.gpa),
-            .advance = ui_mod.Combo.parse(self.wm.dpy, key),
-        };
+        var mode: Mode = .{ .kind = kind, .arena = .init(self.gpa) };
         errdefer mode.arena.deinit();
         try self.snapshot(&mode);
         self.mode = mode;
@@ -480,7 +472,7 @@ pub const Daemon = struct {
 
     fn keyPressed(self: *Daemon, ev: *c.XKeyEvent) !void {
         const m = &(self.mode orelse return);
-        switch (self.ui.key(ev, &m.query, self.gpa, m.advance)) {
+        switch (self.ui.key(ev, &m.query, self.gpa)) {
             .none => {},
             .edited => try self.refilter(),
             .down => self.move(1),

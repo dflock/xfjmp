@@ -4,7 +4,7 @@ A small, fast, keyboard-driven Workspace and Window switcher for Xfce (X11, xfwm
 
 ## Shape
 
-- A single Zig binary that runs as a **resident daemon** plus a **short-lived client**: `xfjmp [jump|windows|workspaces|toggle] [--key <combo>]` (`jump` when no command is given). The client sends one command over a Unix socket in `$XDG_RUNTIME_DIR` ([ADR 0001](docs/adr/0001-resident-daemon-with-socket-client.md)).
+- A single Zig binary that runs as a **resident daemon** plus a **short-lived client**: `xfjmp [jump|windows|workspaces|toggle]` (`jump` when no command is given). The client sends one command over a Unix socket in `$XDG_RUNTIME_DIR` ([ADR 0001](docs/adr/0001-resident-daemon-with-socket-client.md)).
 - The daemon starts at login from an Xfce autostart entry (`~/.config/autostart/xfjmp.desktop`). If no daemon is running, the client starts one.
 - The UI is drawn by hand with **Xlib + Xft**, not Nuklear ([ADR 0002](docs/adr/0002-xlib-xft-not-nuklear.md)).
 - **Switching only.** No application launching in v1.
@@ -12,15 +12,15 @@ A small, fast, keyboard-driven Workspace and Window switcher for Xfce (X11, xfwm
 
 ## Default hotkeys (set in Xfce)
 
-| Hotkey              | Command                                        |
-| ------------------- | ---------------------------------------------- |
-| `Super+Space`       | `xfjmp jump --key Super+space`             |
-| `Super+Shift+Space` | `xfjmp workspaces --key Super+Shift+space` |
-| `Super+grave`       | `xfjmp toggle`                             |
+| Hotkey              | Command            |
+| ------------------- | ------------------ |
+| `Super+Space`       | `xfjmp jump`       |
+| `Super+Shift+Space` | `xfjmp workspaces` |
+| `Super+grave`       | `xfjmp toggle`     |
 
 Window Mode (`xfjmp windows`) has no default hotkey; bind one if you want it.
 
-While a Mode is open, pressing the combo passed via `--key` moves the Selection down. `Tab` / `↓` / `Ctrl+N` also move it down, and `Shift+Tab` / `↑` / `Ctrl+P` move it up. `Page Down` / `Page Up` move it by a page (the visible rows, less one for overlap). The Selection stops at the first and last entries; it doesn't wrap around.
+While a Mode is open, `Tab` / `↓` / `Ctrl+N` move the Selection down, and `Shift+Tab` / `↑` / `Ctrl+P` move it up. `Page Down` / `Page Up` move it by a page (the visible rows, less one for overlap). The Selection stops at the first and last entries; it doesn't wrap around.
 
 ## Behaviour
 

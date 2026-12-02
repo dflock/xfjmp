@@ -38,47 +38,6 @@ pub const Key = union(enum) {
     cancel,
 };
 
-/// A key combo such as "Super+space" or "Super+Shift+space".
-pub const Combo = struct {
-    keycode: c_uint = 0,
-    mods: c_uint = 0,
-
-    pub fn parse(dpy: *c.Display, s: []const u8) Combo {
-        var combo: Combo = .{};
-        var it = std.mem.splitScalar(u8, s, '+');
-        while (it.next()) |part| {
-            if (it.peek() == null) {
-                var buf: [64]u8 = undefined;
-                if (part.len == 0 or part.len >= buf.len) return .{};
-                @memcpy(buf[0..part.len], part);
-                buf[part.len] = 0;
-                var keysym = c.XStringToKeysym(@ptrCast(&buf));
-                if (keysym == c.NoSymbol) {
-                    buf[0] = std.ascii.toLower(buf[0]);
-                    keysym = c.XStringToKeysym(@ptrCast(&buf));
-                }
-                if (keysym == c.NoSymbol) return .{};
-                combo.keycode = c.XKeysymToKeycode(dpy, keysym);
-            } else if (std.ascii.eqlIgnoreCase(part, "super") or std.ascii.eqlIgnoreCase(part, "mod4")) {
-                combo.mods |= c.Mod4Mask;
-            } else if (std.ascii.eqlIgnoreCase(part, "shift")) {
-                combo.mods |= c.ShiftMask;
-            } else if (std.ascii.eqlIgnoreCase(part, "ctrl") or std.ascii.eqlIgnoreCase(part, "control") or std.ascii.eqlIgnoreCase(part, "primary")) {
-                combo.mods |= c.ControlMask;
-            } else if (std.ascii.eqlIgnoreCase(part, "alt") or std.ascii.eqlIgnoreCase(part, "mod1")) {
-                combo.mods |= c.Mod1Mask;
-            }
-        }
-        return combo;
-    }
-
-    fn matches(combo: Combo, ev: *const c.XKeyEvent) bool {
-        if (combo.keycode == 0) return false;
-        const relevant: c_uint = c.ShiftMask | c.ControlMask | c.Mod1Mask | c.Mod4Mask;
-        return ev.keycode == combo.keycode and (ev.state & relevant) == combo.mods;
-    }
-};
-
 const Color = c.XftColor;
 
 pub const Ui = struct {
@@ -311,7 +270,7 @@ pub const Ui = struct {
     }
 
     /// Interprets a key press, editing `query` in place.
-    pub fn key(self: *Ui, ev: *c.XKeyEvent, query: *std.ArrayList(u8), gpa: std.mem.Allocator, advance: Combo) Key {
+    pub fn key(self: *Ui, ev: *c.XKeyEvent, query: *std.ArrayList(u8), gpa: std.mem.Allocator) Key {
         var buf: [64]u8 = undefined;
         var keysym: c.KeySym = 0;
         var n: c_int = 0;
@@ -325,8 +284,6 @@ pub const Ui = struct {
         const state = ev.state;
         const ctrl = state & c.ControlMask != 0;
         const shift = state & c.ShiftMask != 0;
-
-        if (advance.matches(ev)) return .down;
 
         switch (keysym) {
             c.XK_Escape => return .cancel,
