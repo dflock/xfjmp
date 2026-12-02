@@ -7,6 +7,7 @@ const core = @import("core");
 const xwm = @import("xwm.zig");
 const ipc = @import("ipc.zig");
 const ui_mod = @import("ui.zig");
+const trace = @import("trace.zig");
 const StateFile = @import("state_file.zig").StateFile;
 const Allocator = std.mem.Allocator;
 
@@ -73,6 +74,7 @@ pub const Daemon = struct {
     pending_switch: ?u32 = null,
 
     pub fn run(gpa: Allocator) !void {
+        trace.init();
         const path = try ipc.socketPath();
         const listen_fd = switch (try ipc.listen(path.slice())) {
             .listening => |fd| fd,
@@ -159,6 +161,7 @@ pub const Daemon = struct {
         defer _ = c.close(fd);
         var buf: [256]u8 = undefined;
         const req = ipc.receive(fd, &buf) orelse return;
+        trace.begin(@tagName(req.command));
         self.handleRequest(req) catch |err| log.err("handling {t}: {t}", .{ req.command, err });
     }
 
@@ -181,7 +184,11 @@ pub const Daemon = struct {
     fn handleX(self: *Daemon, ev: *c.XEvent) !void {
         switch (ev.type) {
             c.PropertyNotify => if (ev.xproperty.window == self.wm.root) try self.rootChanged(ev.xproperty.atom),
-            c.KeyPress => if (self.mode != null) try self.keyPressed(&ev.xkey),
+            c.KeyPress => if (self.mode != null) {
+                trace.begin("key");
+                try self.keyPressed(&ev.xkey);
+                if (self.mode != null) trace.drawn(self.wm.dpy);
+            },
             c.Expose => if (ev.xexpose.count == 0) self.render(),
             c.ButtonPress => if (self.mode != null and self.ui.isOutside(&ev.xbutton)) self.closeMode(),
             c.FocusOut => if (self.mode != null and ev.xfocus.mode == c.NotifyNormal and ev.xfocus.detail != c.NotifyInferior) self.closeMode(),
@@ -251,6 +258,7 @@ pub const Daemon = struct {
             return;
         }
         self.render();
+        trace.drawn(self.wm.dpy);
     }
 
     /// Builds the Mode's sections and rows from the current Workspaces and

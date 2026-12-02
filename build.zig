@@ -40,6 +40,27 @@ pub fn build(b: *std.Build) void {
     run_cmd.addPassthruArgs();
     run_step.dependOn(&run_cmd.step);
 
+    // Benchmarks build the way xfjmp ships, whatever the -Doptimize setting.
+    const bench_core = b.createModule(.{
+        .root_source_file = b.path("src/core/root.zig"),
+        .target = target,
+        .optimize = .ReleaseSmall,
+    });
+    const bench = b.addExecutable(.{ .name = "xfjmp-bench", .root_module = b.createModule(.{
+        .root_source_file = b.path("perf/bench.zig"),
+        .target = target,
+        .optimize = .ReleaseSmall,
+        .link_libc = true,
+        .imports = &.{
+            .{ .name = "core", .module = bench_core },
+            .{ .name = "c", .module = c.createModule() },
+        },
+    }) });
+    const bench_build = b.step("bench-build", "Build the micro-benchmarks");
+    bench_build.dependOn(&b.addInstallArtifact(bench, .{}).step);
+    const bench_step = b.step("bench", "Run the micro-benchmarks");
+    bench_step.dependOn(&b.addRunArtifact(bench).step);
+
     const test_step = b.step("test", "Run unit tests");
     const core_tests = b.addTest(.{ .root_module = core });
     test_step.dependOn(&b.addRunArtifact(core_tests).step);
