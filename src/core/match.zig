@@ -149,24 +149,22 @@ pub fn rank(
     out: []usize,
 ) ![]usize {
     std.debug.assert(out.len >= candidates.len);
-    const scores = try gpa.alloc(Score, candidates.len);
-    defer gpa.free(scores);
+    // Each key is the inverted score, then the index, so sorting the keys
+    // gives best first with ties in their original order.
+    const keys = try gpa.alloc(u64, candidates.len);
+    defer gpa.free(keys);
 
     var n: usize = 0;
     for (candidates, 0..) |fields, i| {
         if (scoreFields(query, fields)) |s| {
-            scores[i] = s;
-            out[n] = i;
+            const inverted = @as(u32, @bitCast(s)) ^ 0x7fff_ffff;
+            keys[n] = @as(u64, inverted) << 32 | @as(u32, @intCast(i));
             n += 1;
         }
     }
-    const result = out[0..n];
-    std.sort.block(usize, result, scores, struct {
-        fn lessThan(s: []Score, a: usize, b: usize) bool {
-            return s[a] > s[b];
-        }
-    }.lessThan);
-    return result;
+    std.mem.sortUnstable(u64, keys[0..n], {}, std.sort.asc(u64));
+    for (keys[0..n], out[0..n]) |key, *o| o.* = @as(u32, @truncate(key));
+    return out[0..n];
 }
 
 const testing = std.testing;
@@ -307,4 +305,16 @@ test "scores agree with the plain DP on random input" {
         if (got != null and term.len > 1) matches += 1;
     }
     try testing.expect(matches > 10_000);
+}
+
+test "ranking is best first, with ties in their original order" {
+    // A far-off match scores below zero.
+    const a200: [200]u8 = @splat('a');
+    const a150: [150]u8 = @splat('a');
+    const far = a200 ++ "x";
+    const nearer = a150 ++ "x";
+    try testing.expect(scoreTerm("x", far).? < 0);
+    const candidates = [_][]const []const u8{ &.{far}, &.{"ax"}, &.{nearer}, &.{"none"}, &.{"xa"}, &.{"bx"}, &.{"xb"}, &.{far} };
+    var out: [candidates.len]usize = undefined;
+    try testing.expectEqualSlices(usize, &.{ 4, 6, 1, 5, 2, 0, 7 }, try rank(testing.allocator, "x", &candidates, &out));
 }
