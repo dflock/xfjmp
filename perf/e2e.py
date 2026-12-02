@@ -1,7 +1,9 @@
 #!/usr/bin/python3
 """End-to-end timings of an xfjmp binary, in a private Xvfb session.
 
-usage: perf/e2e.py path/to/xfjmp [--iterations N]
+usage: perf/e2e.py path/to/xfjmp [path/to/another] [--iterations N]
+
+Given two binaries, it alternates between them in the same session.
 
 Prints one JSON object per measurement, in nanoseconds (RSS in KiB). The
 session has its own HOME, D-Bus, xfconf, state and runtime directories, so
@@ -37,6 +39,8 @@ def outer(args):
     """Starts the private session, then re-runs this script inside it."""
     root = tempfile.mkdtemp(prefix="xfjp-")
     xvfb = None
+    spinners = []
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
     try:
         env = {k: os.environ[k] for k in ("PATH", "LANG") if k in os.environ}
         env["HOME"] = root
@@ -58,6 +62,7 @@ def outer(args):
         xvfb = subprocess.Popen(["Xvfb", "-displayfd", str(w), "-screen", "0", "1280x800x24", "-nolisten", "tcp"],
                                 pass_fds=[w], stderr=subprocess.DEVNULL, env=env)
         os.close(w)
+        pin(xvfb.pid, 1)
         display = os.read(r, 16).decode().strip()
         if not display:
             sys.exit("e2e: Xvfb did not start")
@@ -68,10 +73,14 @@ def outer(args):
                     '<servicedir>/usr/share/dbus-1/services</servicedir>'
                     '<policy context="default"><allow send_destination="*" eavesdrop="true"/>'
                     '<allow eavesdrop="true"/><allow own="*"/></policy></busconfig>')
+        spinners = [keep_awake(core) for core in (1, 2)]
         code = subprocess.call(["dbus-run-session", f"--config-file={conf}", "--", sys.executable,
-                                os.path.abspath(__file__), os.path.abspath(args.binary),
+                                os.path.abspath(__file__), *map(os.path.abspath, args.binaries),
                                 "--iterations", str(args.iterations), "--inner"], env=env)
     finally:
+        for s in spinners:
+            s.kill()
+            s.wait()
         if xvfb:
             xvfb.terminate()
             xvfb.wait()
@@ -109,89 +118,145 @@ def inner(args):
             p.wait()
 
 
-def measure(args, spawn):
-    sock_path = os.path.join(os.environ["XDG_RUNTIME_DIR"], "xfjmp.sock")
-    trace = os.path.join(os.environ["XDG_RUNTIME_DIR"], "trace")
-    results = {}
+class Daemon:
+    """One binary's daemon, with its own runtime and state directories."""
 
-    def lines():
+    def __init__(self, binary, index, spawn):
+        self.binary, self.spawn = binary, spawn
+        self.dir = os.path.join(os.environ["XDG_RUNTIME_DIR"], str(index))
+        os.mkdir(self.dir, 0o700)
+        self.sock = os.path.join(self.dir, "xfjmp.sock")
+        self.trace = os.path.join(self.dir, "trace")
+        self.env = {**os.environ, "XDG_RUNTIME_DIR": self.dir, "XDG_STATE_HOME": self.dir, "XFJMP_TRACE": self.trace}
+        self.results = {}
+
+    def record(self, name, *values):
+        self.results.setdefault(name, []).extend(values)
+
+    def lines(self):
         try:
-            with open(trace) as f:
+            with open(self.trace) as f:
                 return f.read().splitlines()
         except FileNotFoundError:
             return []
 
-    def request(command):
+    def request(self, command):
         try:
             with socket.socket(socket.AF_UNIX) as s:
-                s.connect(sock_path)
+                s.connect(self.sock)
                 s.sendall(command.encode() + b"\n")
             return True
         except OSError:
             return False
 
-    def popup_open():
-        return bool(subprocess.run(["xdotool", "search", "--onlyvisible", "--class", "^xfjmp$"],
-                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout)
-
-    def keys(*names):
-        subprocess.check_call(["xdotool", "key", "--delay", "1", *names])
-
-    def start():
-        if os.path.exists(trace):
-            os.unlink(trace)
+    def start(self):
+        if os.path.exists(self.trace):
+            os.unlink(self.trace)
         t0 = time.perf_counter_ns()
-        p = spawn(args.binary, "daemon", env={**os.environ, "XFJMP_TRACE": trace})
-        wait_for("daemon", lambda: request("jump"))
-        wait_for("first frame", lines)
-        results.setdefault("startup-to-first-frame", []).append(time.perf_counter_ns() - t0)
-        return p
+        self.proc = self.spawn(self.binary, "daemon", env=self.env)
+        pin(self.proc.pid, 2)
+        wait_for("daemon", lambda: self.request("jump"))
+        wait_for("first frame", self.lines)
+        self.record("startup-to-first-frame", time.perf_counter_ns() - t0)
 
-    def stop(p):
-        p.send_signal(signal.SIGTERM)
-        p.wait()
+    def stop(self):
+        self.proc.send_signal(signal.SIGTERM)
+        self.proc.wait()
 
-    for _ in range(10):
-        stop(start())
-    daemon = start()
-    keys("Escape")
-    wait_for("popup to close on Escape", lambda: not popup_open())
+    def open_and_type(self, command):
+        before = len(self.lines())
+        if not self.request(command):
+            sys.exit("e2e: daemon is gone")
+        wait_for(f"{command} to open", lambda: len(self.lines()) > before)
+        keys(*QUERY)
+        want = before + 1 + len(QUERY)
+        wait_for(f"{command} key frames", lambda: len(self.lines()) >= want)
+        keys("Escape")
+        time.sleep(0.03)  # let the windows underneath settle
+        got = [l.split() for l in self.lines()[before:]]
+        if len(got) != 1 + len(QUERY) or got[0][0] != command or any(g[0] != "key" for g in got[1:]):
+            sys.exit(f"e2e: unexpected trace: {got}")
+        self.record(f"open-{command}", int(got[0][1]))
+        self.record(f"key-{command}", *(int(g[1]) for g in got[1:]))
 
+    def time_client(self):
+        t0 = time.perf_counter_ns()
+        subprocess.check_call([self.binary, "jump"], env=self.env)
+        self.record("client", time.perf_counter_ns() - t0)
+
+
+def pin(pid, core):
+    """Keeps the X server and the daemon off the driver's cores."""
+    cores = sorted(os.sched_getaffinity(0))
+    if len(cores) >= 4:
+        os.sched_setaffinity(pid, {cores[core]})
+
+
+def keep_awake(core):
+    """Spins on a core at idle priority, so it doesn't clock down between
+    iterations; that swamps everything else. Real work preempts it."""
+    p = subprocess.Popen([sys.executable, "-c", "while True: pass"])
+    os.sched_setscheduler(p.pid, os.SCHED_IDLE, os.sched_param(0))
+    pin(p.pid, core)
+    return p
+
+
+def keys(*names):
+    subprocess.check_call(["xdotool", "key", "--delay", "4", *names])
+
+
+def popup_open():
+    return bool(subprocess.run(["xdotool", "search", "--onlyvisible", "--class", "^xfjmp$"],
+                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout)
+
+
+def measure(args, spawn):
+    daemons = [Daemon(b, i, spawn) for i, b in enumerate(args.binaries)]
+
+    def alternate(n, action):
+        for i in range(n):
+            for d in daemons if i % 2 == 0 else daemons[::-1]:
+                action(d)
+
+    def restart(d):
+        d.start()
+        d.stop()
+
+    alternate(10, restart)
+    for d in daemons:
+        d.start()
+        if not popup_open():
+            sys.exit("e2e: no popup after a jump request")
+        keys("Escape")
+        wait_for("popup to close on Escape", lambda: not popup_open())
     for command in ("jump", "windows", "workspaces"):
-        for _ in range(args.iterations):
-            before = len(lines())
-            wait_for("request", lambda: request(command))
-            wait_for(f"{command} to open", lambda: len(lines()) > before)
-            keys(*QUERY)
-            want = before + 1 + len(QUERY)
-            wait_for(f"{command} key frames", lambda: len(lines()) >= want)
-            keys("Escape")
-            time.sleep(0.01)
-            got = [l.split() for l in lines()[before:]]
-            if len(got) != 1 + len(QUERY) or got[0][0] != command or any(g[0] != "key" for g in got[1:]):
-                sys.exit(f"e2e: unexpected trace: {got}")
-            results.setdefault(f"open-{command}", []).append(int(got[0][1]))
-            results.setdefault(f"key-{command}", []).extend(int(g[1]) for g in got[1:])
+        # Warm up first, then forget those samples.
+        for d in daemons:
+            d.open_and_type(command)
+            del d.results[f"open-{command}"], d.results[f"key-{command}"]
+        alternate(args.iterations, lambda d: d.open_and_type(command))
 
-    # The client, against an already open Mode so the daemon does nothing.
-    request("jump")
-    for _ in range(args.iterations * 2):
-        t0 = time.perf_counter_ns()
-        subprocess.check_call([args.binary, "jump"])
-        results.setdefault("client", []).append(time.perf_counter_ns() - t0)
-    with open(f"/proc/{daemon.pid}/status") as f:
-        rss = next(int(l.split()[1]) for l in f if l.startswith("VmRSS"))
-    stop(daemon)
-
-    for name, v in results.items():
-        v.sort()
-        print(json.dumps({"name": name, "median": int(statistics.median(v)), "p95": v[len(v) * 95 // 100], "n": len(v)}))
-    print(json.dumps({"name": "rss-kib", "median": rss, "p95": rss, "n": 1}))
+    # The client, with Jump Mode already open so the daemon does nothing.
+    for d in daemons:
+        d.request("jump")
+        wait_for("popup", popup_open)
+        for _ in range(args.iterations * 2):
+            d.time_client()
+        keys("Escape")
+        time.sleep(0.05)
+        with open(f"/proc/{d.proc.pid}/status") as f:
+            d.record("rss-kib", next(int(l.split()[1]) for l in f if l.startswith("VmRSS")))
+    for side, d in enumerate(daemons):
+        d.stop()
+        for name, v in d.results.items():
+            v.sort()
+            print(json.dumps({"name": name, "side": side, "median": int(statistics.median(v)),
+                              "p95": v[len(v) * 95 // 100], "n": len(v)}))
 
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("binary")
+    ap.add_argument("binaries", nargs="+", metavar="binary")
     ap.add_argument("--iterations", type=int, default=100)
     ap.add_argument("--inner", action="store_true", help=argparse.SUPPRESS)
     a = ap.parse_args()
