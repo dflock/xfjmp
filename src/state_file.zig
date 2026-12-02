@@ -1,4 +1,4 @@
-//! Saving Workspace History to `$XDG_STATE_HOME/xfjmp/workspace-history`.
+//! Saving histories under `$XDG_STATE_HOME/xfjmp/`.
 
 const std = @import("std");
 const c = @import("c");
@@ -9,16 +9,16 @@ pub const StateFile = struct {
     path: [:0]u8,
     tmp_path: [:0]u8,
 
-    pub fn init(gpa: Allocator) !StateFile {
+    pub fn init(gpa: Allocator, name: []const u8) !StateFile {
         const dir = if (c.getenv("XDG_STATE_HOME")) |s| blk: {
             const base = std.mem.span(s);
             if (base.len > 0) break :blk try std.fmt.allocPrintSentinel(gpa, "{s}/xfjmp", .{base}, 0);
             break :blk try homeStateDir(gpa);
         } else try homeStateDir(gpa);
         errdefer gpa.free(dir);
-        const path = try std.fmt.allocPrintSentinel(gpa, "{s}/workspace-history", .{dir}, 0);
+        const path = try std.fmt.allocPrintSentinel(gpa, "{s}/{s}", .{ dir, name }, 0);
         errdefer gpa.free(path);
-        const tmp_path = try std.fmt.allocPrintSentinel(gpa, "{s}/workspace-history.tmp", .{dir}, 0);
+        const tmp_path = try std.fmt.allocPrintSentinel(gpa, "{s}/{s}.tmp", .{ dir, name }, 0);
         return .{ .dir = dir, .path = path, .tmp_path = tmp_path };
     }
 

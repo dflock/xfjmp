@@ -69,6 +69,33 @@ pub const Apps = struct {
     }
 };
 
+/// Starts an Application, detached from the daemon.
+pub fn launch(path: [:0]const u8) !void {
+    const pid = c.fork();
+    if (pid < 0) return error.ForkFailed;
+    if (pid > 0) {
+        var status: c_int = 0;
+        _ = c.waitpid(pid, &status, 0);
+        return;
+    }
+    // Child: fork again so the Application isn't the daemon's to reap.
+    _ = c.setsid();
+    if (c.fork() != 0) c._exit(0);
+    // An ignored signal would stay ignored in the Application.
+    _ = c.signal(c.SIGPIPE, null);
+    const devnull = c.open("/dev/null", c.O_RDONLY);
+    if (devnull > 0) {
+        _ = c.dup2(devnull, 0);
+        _ = c.close(devnull);
+    }
+    if (c.getenv("HOME")) |home| _ = c.chdir(home);
+    // `gio` handles Exec quoting and field codes, Terminal, Path and D-Bus.
+    const argv = [_:null]?[*:0]const u8{ "gio", "launch", path };
+    _ = c.execvp("gio", @ptrCast(&argv));
+    c.perror("xfjmp: running gio");
+    c._exit(127);
+}
+
 /// Real files are a few KiB; anything past this isn't worth reading.
 const max_file_size = 1 << 20;
 /// Stops symlink loops.

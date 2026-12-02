@@ -4,6 +4,7 @@
 //!   xfjmp [jump]       open Jump Mode (the default)
 //!   xfjmp windows      open Window Mode
 //!   xfjmp workspaces   open Workspace Mode
+//!   xfjmp launch       open Launch Mode
 //!   xfjmp toggle       switch to the Previous Workspace
 
 const std = @import("std");
@@ -16,6 +17,7 @@ const usage =
     \\       xfjmp [jump]
     \\       xfjmp windows
     \\       xfjmp workspaces
+    \\       xfjmp launch
     \\       xfjmp toggle
     \\
 ;

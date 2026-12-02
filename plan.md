@@ -1,13 +1,12 @@
 # xfjmp plan
 
-A small, fast, keyboard-driven Workspace and Window switcher for Xfce (X11, xfwm4). See [GLOSSARY.md](GLOSSARY.md) for terminology and [docs/adr/](docs/adr/) for key decisions.
+A small, fast, keyboard-driven Workspace and Window switcher, and application launcher, for Xfce (X11, xfwm4). See [GLOSSARY.md](GLOSSARY.md) for terminology and [docs/adr/](docs/adr/) for key decisions.
 
 ## Shape
 
-- A single Zig binary that runs as a **resident daemon** plus a **short-lived client**: `xfjmp [jump|windows|workspaces|toggle]` (`jump` when no command is given). The client sends one command over a Unix socket in `$XDG_RUNTIME_DIR` ([ADR 0001](docs/adr/0001-resident-daemon-with-socket-client.md)).
+- A single Zig binary that runs as a **resident daemon** plus a **short-lived client**: `xfjmp [jump|windows|workspaces|launch|toggle]` (`jump` when no command is given). The client sends one command over a Unix socket in `$XDG_RUNTIME_DIR` ([ADR 0001](docs/adr/0001-resident-daemon-with-socket-client.md)).
 - The daemon starts at login from an Xfce autostart entry (`~/.config/autostart/xfjmp.desktop`). If no daemon is running, the client starts one.
 - The UI is drawn by hand with **Xlib + Xft**, not Nuklear ([ADR 0002](docs/adr/0002-xlib-xft-not-nuklear.md)).
-- **Switching only.** No application launching in v1.
 - **No config file in v1.** Font, colours and size are compile-time constants. Keybindings live in Xfce keyboard shortcuts.
 
 ## Default hotkeys (set in Xfce)
@@ -18,7 +17,7 @@ A small, fast, keyboard-driven Workspace and Window switcher for Xfce (X11, xfwm
 | `Super+Shift+Space` | `xfjmp workspaces` |
 | `Super+grave`       | `xfjmp toggle`     |
 
-Window Mode (`xfjmp windows`) has no default hotkey; bind one if you want it.
+Window Mode (`xfjmp windows`) and Launch Mode (`xfjmp launch`) have no default hotkey; bind one if you want it.
 
 While a Mode is open, `Tab` / `↓` / `Ctrl+N` move the Selection down, and `Shift+Tab` / `↑` / `Ctrl+P` move it up. `Page Down` / `Page Up` move it by a page (the visible rows, less one for overlap). The Selection stops at the first and last entries; it doesn't wrap around.
 
@@ -55,6 +54,14 @@ While a Mode is open, `Tab` / `↓` / `Ctrl+N` move the Selection down, and `Shi
 - Excludes docks, panels, the desktop and skip-taskbar Windows.
 - Choosing a Window switches to its Workspace first, then activates it.
 
+### Launch Mode
+
+- Lists installed Applications: those in Application History first (most recently Launched first), then the rest by name.
+- Each row shows the Application's name, then its generic name or, failing that, its desktop file ID. Filtering matches the name, generic name and keywords.
+- The Selection starts at the first entry, so `hotkey, Enter` Launches the last Application again.
+- `Enter` (or `Shift+Enter`) always starts a new instance, on the current Workspace, with `gio launch`.
+- Applications are read from `.desktop` files once, when the daemon starts.
+
 ### All Modes
 
 - When Workspace or Window Mode opens, the Selection is the 2nd entry, so `hotkey, Enter` flips to the most recent other entry.
@@ -76,6 +83,7 @@ While a Mode is open, `Tab` / `↓` / `Ctrl+N` move the Selection down, and `Shi
   1. If the name still exists, use its current index. Duplicate names take the one nearest the saved index.
   2. Otherwise, if the saved index still exists, keep it (treated as a rename).
   3. Otherwise, drop the entry.
+- **Application History** records each Application Launched from xfjmp (the last 100). It is saved the same way as `application-history`, one desktop file ID per line.
 - **Window History** comes from watching `_NET_ACTIVE_WINDOW` and is kept in memory only.
 
 ## Engineering

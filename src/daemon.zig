@@ -8,13 +8,14 @@ const xwm = @import("xwm.zig");
 const ipc = @import("ipc.zig");
 const ui_mod = @import("ui.zig");
 const trace = @import("trace.zig");
-const Apps = @import("apps.zig").Apps;
+const apps_mod = @import("apps.zig");
+const Apps = apps_mod.Apps;
 const StateFile = @import("state_file.zig").StateFile;
 const Allocator = std.mem.Allocator;
 
 const log = std.log.scoped(.xfjmp);
 
-const ModeKind = enum { jump, windows, workspaces };
+const ModeKind = enum { jump, windows, workspaces, launch };
 
 /// Set by SIGTERM/SIGINT so the loop can exit and remove the socket.
 var stop_requested = std.atomic.Value(bool).init(false);
@@ -28,6 +29,8 @@ const Target = union(enum) {
     heading,
     workspace: u32,
     window: xwm.Window,
+    /// Its strings belong to the daemon's `apps`.
+    app: apps_mod.App,
 };
 
 /// A run of rows ranked together, optionally under a heading row.
@@ -71,6 +74,8 @@ pub const Daemon = struct {
     ws_history: core.WorkspaceHistory,
     win_history: core.WindowHistory,
     apps: Apps,
+    app_history: core.AppHistory,
+    app_state_file: StateFile,
     mode: ?Mode = null,
     /// Index of a Workspace being created, to switch to once it exists.
     pending_switch: ?u32 = null,
@@ -104,12 +109,14 @@ pub const Daemon = struct {
             .wm = wm,
             .ui = try ui_mod.Ui.init(wm.dpy, wm.screen),
             .listen_fd = listen_fd,
-            .state_file = try StateFile.init(gpa),
+            .state_file = try StateFile.init(gpa, "workspace-history"),
             .names = try wm.workspaceNames(gpa),
             .current = wm.currentWorkspace(),
             .ws_history = .init(gpa),
             .win_history = .init(gpa),
             .apps = .empty(gpa),
+            .app_history = .init(gpa),
+            .app_state_file = try StateFile.init(gpa, "application-history"),
         };
         defer self.deinit();
 
@@ -121,6 +128,9 @@ pub const Daemon = struct {
         const active = self.wm.activeWindow();
         if (active != 0) try self.win_history.focus(@truncate(active));
 
+        const saved_apps = try self.app_state_file.read(gpa);
+        defer gpa.free(saved_apps);
+        try self.app_history.load(saved_apps);
         if (Apps.scan(gpa)) |apps| {
             self.apps = apps;
         } else |err| log.err("scanning Applications: {t}", .{err});
@@ -134,6 +144,8 @@ pub const Daemon = struct {
         self.ws_history.deinit();
         self.win_history.deinit();
         self.apps.deinit();
+        self.app_history.deinit();
+        self.app_state_file.deinit(self.gpa);
         self.state_file.deinit(self.gpa);
     }
 
@@ -184,6 +196,7 @@ pub const Daemon = struct {
             .jump => try self.openMode(.jump),
             .windows => try self.openMode(.windows),
             .workspaces => try self.openMode(.workspaces),
+            .launch => try self.openMode(.launch),
         }
     }
 
@@ -242,6 +255,13 @@ pub const Daemon = struct {
         self.state_file.write(w.written()) catch |err| log.err("saving Workspace History: {t}", .{err});
     }
 
+    fn saveAppHistory(self: *Daemon) void {
+        var w: std.Io.Writer.Allocating = .init(self.gpa);
+        defer w.deinit();
+        self.app_history.serialize(&w.writer) catch return;
+        self.app_state_file.write(w.written()) catch |err| log.err("saving Application History: {t}", .{err});
+    }
+
     // ---- Modes ---------------------------------------------------------
 
     fn openMode(self: *Daemon, kind: ModeKind) !void {
@@ -273,7 +293,8 @@ pub const Daemon = struct {
     /// Windows. Jump Mode gets a headed section for each kind.
     fn snapshot(self: *Daemon, m: *Mode) !void {
         const arena = m.arena.allocator();
-        const windows = try self.wm.windows(arena, self.ui.win);
+        // Launch Mode needs nothing from the X server.
+        const windows = if (m.kind == .launch) &.{} else try self.wm.windows(arena, self.ui.win);
         const headed = m.kind == .jump;
         if (m.kind == .workspaces or m.kind == .jump) {
             try self.addWorkspaceSection(m, windows, if (headed) "Workspaces" else null);
@@ -282,6 +303,7 @@ pub const Daemon = struct {
         if (m.kind == .windows or m.kind == .jump) {
             try self.addWindowSection(m, windows, if (headed) "Windows" else null);
         }
+        if (m.kind == .launch) try self.addAppSection(m, null);
         m.shown_buf = try arena.alloc(usize, m.rows.items.len);
         m.rank_buf = try arena.alloc(usize, m.rows.items.len);
     }
@@ -354,7 +376,7 @@ pub const Daemon = struct {
     }
 
     /// Windows in Window History order, then the rest in client-list order.
-    fn addWindowSection(self: *Daemon, m: *Mode, windows_in: []xwm.Window, heading: ?[]const u8) !void {
+    fn addWindowSection(self: *Daemon, m: *Mode, windows_in: []const xwm.Window, heading: ?[]const u8) !void {
         const arena = m.arena.allocator();
         const windows = try arena.dupe(xwm.Window, windows_in);
         std.sort.insertion(xwm.Window, windows, &self.win_history, struct {
@@ -383,6 +405,24 @@ pub const Daemon = struct {
         try endSection(m, &section);
     }
 
+    /// Applications in Application History order, then the rest by name.
+    fn addAppSection(self: *Daemon, m: *Mode, heading: ?[]const u8) !void {
+        const arena = m.arena.allocator();
+        const apps = self.apps.list;
+        const ids = try arena.alloc([]const u8, apps.len);
+        for (apps, ids) |app, *id| id.* = app.id;
+
+        var section = try beginSection(m, heading);
+        for (try self.app_history.order(arena, ids)) |i| {
+            const app = apps[i];
+            try addRow(m, .{
+                .primary = app.name,
+                .secondary = if (app.generic_name.len > 0) app.generic_name else app.id,
+            }, .{ .app = app }, try arena.dupe([]const u8, &.{ app.name, app.generic_name, app.keywords }));
+        }
+        try endSection(m, &section);
+    }
+
     fn closeMode(self: *Daemon) void {
         self.ui.hide();
         if (self.mode) |*m| {
@@ -398,6 +438,7 @@ pub const Daemon = struct {
             .jump => "Jump",
             .windows => "Window",
             .workspaces => "Workspace",
+            .launch => "Launch",
         };
         self.ui.render(prompt, m.query.items, m.rows.items, m.shown, m.selection);
     }
@@ -465,7 +506,8 @@ pub const Daemon = struct {
 
     /// With a query: the first match. Without one: the 2nd entry of the
     /// last section — the Previous Window in Jump and Window Mode, the
-    /// Previous Workspace in Workspace Mode — else the first entry.
+    /// Previous Workspace in Workspace Mode — else the first entry. Launch
+    /// Mode has no "current" entry to skip, so it starts at the first.
     fn defaultSelection(m: *const Mode) usize {
         var first: ?usize = null;
         for (0..m.shown.len) |pos| {
@@ -474,7 +516,7 @@ pub const Daemon = struct {
                 break;
             }
         }
-        if (m.query.items.len == 0 and m.sections.items.len > 0) {
+        if (m.query.items.len == 0 and m.kind != .launch and m.sections.items.len > 0) {
             const last = m.sections.items[m.sections.items.len - 1];
             var seen: usize = 0;
             for (m.shown, 0..) |row, pos| {
@@ -505,7 +547,7 @@ pub const Daemon = struct {
     /// Shift+Enter in Jump or Workspace Mode: a new Workspace named after the query.
     fn createFromQuery(self: *Daemon) void {
         const m = &(self.mode orelse return);
-        if (m.kind == .windows) return self.acceptSelection(c.CurrentTime);
+        if (m.kind == .windows or m.kind == .launch) return self.acceptSelection(c.CurrentTime);
         const name = std.mem.trim(u8, m.query.items, " ");
         if (name.len == 0) return;
         const owned = self.gpa.dupe(u8, name) catch return;
@@ -535,6 +577,11 @@ pub const Daemon = struct {
                     self.wm.switchWorkspace(w.workspace, time);
                 }
                 self.wm.activateWindow(w.id, time);
+            },
+            .app => |app| {
+                apps_mod.launch(app.path) catch |err| return log.err("launching {s}: {t}", .{ app.id, err });
+                self.app_history.launched(app.id) catch return;
+                self.saveAppHistory();
             },
         }
     }

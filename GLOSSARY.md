@@ -61,4 +61,4 @@ The headless action that switches straight to the Previous Workspace without sho
 _Avoid_: Back, flip
 
 **Selection**:
-The highlighted entry in a Mode, which `Enter` acts on. When a Mode opens, the Selection is the second-most-recent entry.
+The highlighted entry in a Mode, which `Enter` acts on. When a Mode opens, the Selection is the second-most-recent entry; in Launch Mode it is the most recent.

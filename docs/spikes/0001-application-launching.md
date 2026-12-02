@@ -79,7 +79,7 @@ Each row shows the Name, dimmed by the GenericName or the desktop file ID. Icons
 ### Launching
 
 - **Recommended for v1: run `gio launch <path-to-.desktop>`.** It comes with GLib, which every Xfce system has (`libglib2.0-bin`).
-  - It handles the hard parts correctly: `Exec` field codes and quoting, `Terminal=true`, `Path=`, D-Bus activation and startup notification.
+  - It handles the hard parts correctly: `Exec` field codes and quoting, `Terminal=true`, `Path=`, and D-Bus activation. (Not startup notification: the command-line tool has no display context to send it from.)
   - It costs a process start of a few tens of ms, but that happens after the popup has closed, so you don't wait for it.
 - **Alternative: parse `Exec` ourselves** and run the program directly. That means no extra process and no runtime dependency.
   - We would have to implement the spec's quoting rules and field-code removal.
@@ -134,7 +134,7 @@ These are now in [GLOSSARY.md](../../GLOSSARY.md):
    - Parse entries and pick localised names, with unit tests for the spec's edge cases.
    - Scan at daemon startup.
    - Run `compare.py`; only daemon startup should change.
-4. **Launch Mode, `gio launch` and Application History:** run `compare.py`; Jump, Window and Workspace Mode must not change at all.
+4. **Launch Mode, `gio launch` and Application History:** done. run `compare.py`; Jump, Window and Workspace Mode must not change at all.
 5. **Applications in Jump Mode**, including the empty `type to search` heading, with the chosen fields and re-scoring only the previous matches: run `compare.py`, which checks the per-keystroke budget.
 6. **inotify refresh and `Ctrl+R`.**
 

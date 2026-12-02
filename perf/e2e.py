@@ -179,6 +179,10 @@ class Daemon:
         self.record(f"open-{command}", int(got[0][1]))
         self.record(f"key-{command}", *(int(g[1]) for g in got[1:]))
 
+    def supports(self, command):
+        usage = subprocess.run([self.binary, "--help"], stderr=subprocess.PIPE, text=True).stderr
+        return f"xfjmp {command}" in usage or command == "jump"
+
     def time_client(self):
         t0 = time.perf_counter_ns()
         subprocess.check_call([self.binary, "jump"], env=self.env)
@@ -229,12 +233,13 @@ def measure(args, spawn):
             sys.exit("e2e: no popup after a jump request")
         keys("Escape")
         wait_for("popup to close on Escape", lambda: not popup_open())
-    for command in ("jump", "windows", "workspaces"):
+    for command in ("jump", "windows", "workspaces", "launch"):
+        having = [d for d in daemons if d.supports(command)]
         # Warm up first, then forget those samples.
-        for d in daemons:
+        for d in having:
             d.open_and_type(command)
             del d.results[f"open-{command}"], d.results[f"key-{command}"]
-        alternate(args.iterations, lambda d: d.open_and_type(command))
+        alternate(args.iterations, lambda d: d in having and d.open_and_type(command))
 
     # The client, with Jump Mode already open so the daemon does nothing.
     for d in daemons:

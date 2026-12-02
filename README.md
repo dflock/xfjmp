@@ -1,13 +1,14 @@
 # xfjmp
 
-A small, fast, keyboard-driven Workspace and Window switcher for Xfce (X11).
+A small, fast, keyboard-driven Workspace and Window switcher, and application launcher, for Xfce (X11).
 
 - **Jump Mode** (the default): fuzzy-find Workspaces and Windows in one list, under separate headings.
 - **Window Mode**: fuzzy-find any Window on any Workspace and jump to it.
 - **Workspace Mode**: fuzzy-find a Workspace by name and switch to it; `Shift+Enter` creates a new one named after your query.
+- **Launch Mode**: fuzzy-find an installed Application and start it.
 - **Toggle**: flip straight back to the Previous Workspace, with no UI.
 
-It switches; it doesn't launch applications. See [plan.md](plan.md) for the full behaviour, [GLOSSARY.md](GLOSSARY.md) for terms and [docs/adr/](docs/adr/) for design decisions.
+See [plan.md](plan.md) for the full behaviour, [GLOSSARY.md](GLOSSARY.md) for terms and [docs/adr/](docs/adr/) for design decisions.
 
 ## Build
 
@@ -36,7 +37,7 @@ zig build -Doptimize=ReleaseSmall --prefix ~/.local  # installs ~/.local/bin/xfj
    | `Super+Shift+Space` | `xfjmp workspaces` |
    | `Super+grave`       | `xfjmp toggle`     |
 
-   Window Mode (`xfjmp windows`) has no default hotkey; bind one if you want it.
+   Window Mode (`xfjmp windows`) and Launch Mode (`xfjmp launch`) have no default hotkey; bind one if you want it.
 
 ## Keys in a Mode
 
@@ -51,7 +52,7 @@ zig build -Doptimize=ReleaseSmall --prefix ~/.local  # installs ~/.local/bin/xfj
 | `Backspace`, `Ctrl+W`, `Ctrl+U`    | delete char, word, line                 |
 | `Esc`, `Ctrl+G`, click outside     | close                                   |
 
-Workspace History is saved in `$XDG_STATE_HOME/xfjmp/workspace-history` (default `~/.local/state/xfjmp/`).
+Workspace History and Application History are saved in `$XDG_STATE_HOME/xfjmp/` (default `~/.local/state/xfjmp/`). Installed Applications are read when the daemon starts, and started with `gio launch`.
 
 ## License
 
