@@ -17,11 +17,14 @@ const log = std.log.scoped(.xfjmp);
 
 const ModeKind = enum { jump, windows, workspaces, launch };
 
-/// Set by SIGTERM/SIGINT so the loop can exit and remove the socket.
-var stop_requested = std.atomic.Value(bool).init(false);
+/// SIGTERM and SIGINT write to this pipe so the loop can exit and remove the
+/// socket. A flag alone could be set just before poll() and go unseen.
+var stop_pipe: [2]c_int = .{ -1, -1 };
 
 fn requestStop(_: c_int) callconv(.c) void {
-    stop_requested.store(true, .release);
+    const saved = c.__errno_location().*;
+    _ = c.write(stop_pipe[1], "x", 1);
+    c.__errno_location().* = saved;
 }
 
 /// What a row stands for.
@@ -133,6 +136,11 @@ pub const Daemon = struct {
             _ = c.unlink(path.slice());
         }
         _ = c.signal(c.SIGPIPE, c.SIG_IGN);
+        if (c.pipe(&stop_pipe) != 0) return error.PipeFailed;
+        for (stop_pipe) |fd| {
+            _ = c.fcntl(fd, c.F_SETFD, c.FD_CLOEXEC);
+            _ = c.fcntl(fd, c.F_SETFL, c.O_NONBLOCK);
+        }
         _ = c.signal(c.SIGTERM, requestStop);
         _ = c.signal(c.SIGINT, requestStop);
         _ = c.setlocale(c.LC_ALL, "");
@@ -196,7 +204,7 @@ pub const Daemon = struct {
 
     fn loop(self: *Daemon) !void {
         const xfd = c.XConnectionNumber(self.wm.dpy);
-        while (!stop_requested.load(.acquire)) {
+        while (true) {
             while (c.XPending(self.wm.dpy) > 0) {
                 var ev: c.XEvent = undefined;
                 _ = c.XNextEvent(self.wm.dpy, &ev);
@@ -206,11 +214,13 @@ pub const Daemon = struct {
             var fds = [_]c.struct_pollfd{
                 .{ .fd = xfd, .events = c.POLLIN, .revents = 0 },
                 .{ .fd = self.listen_fd, .events = c.POLLIN, .revents = 0 },
+                .{ .fd = stop_pipe[0], .events = c.POLLIN, .revents = 0 },
             };
             if (c.poll(&fds, fds.len, -1) < 0) {
                 if (c.__errno_location().* == c.EINTR) continue;
                 return error.PollFailed;
             }
+            if (fds[2].revents != 0) return;
             if (fds[0].revents & (c.POLLHUP | c.POLLERR) != 0) return error.XConnectionLost;
             if (fds[1].revents & c.POLLIN != 0) self.accept();
         }

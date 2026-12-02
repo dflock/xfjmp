@@ -48,6 +48,7 @@ def outer(args):
     root = tempfile.mkdtemp(prefix="xfjp-")
     xvfb = None
     spinners = []
+    session = None
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
     try:
         env = {k: os.environ[k] for k in ("PATH", "LANG") if k in os.environ}
@@ -83,10 +84,13 @@ def outer(args):
                     '<policy context="default"><allow send_destination="*" eavesdrop="true"/>'
                     '<allow eavesdrop="true"/><allow own="*"/></policy></busconfig>')
         spinners = [keep_awake(core) for core in (1, 2)]
-        code = subprocess.call(["dbus-run-session", f"--config-file={conf}", "--", sys.executable,
+        session = subprocess.Popen(["dbus-run-session", f"--config-file={conf}", "--", sys.executable,
                                 os.path.abspath(__file__), *map(os.path.abspath, args.binaries),
-                                "--iterations", str(args.iterations), "--inner"], env=env)
+                                "--iterations", str(args.iterations), "--inner"], env=env, start_new_session=True)
+        code = session.wait()
     finally:
+        if session and session.poll() is None:
+            os.killpg(session.pid, signal.SIGTERM)
         for s in spinners:
             s.kill()
             s.wait()
@@ -170,7 +174,12 @@ class Daemon:
 
     def stop(self):
         self.proc.send_signal(signal.SIGTERM)
-        self.proc.wait()
+        try:
+            self.proc.wait(2)
+        except subprocess.TimeoutExpired:  # builds before the stop pipe can miss the signal
+            self.proc.kill()
+            self.proc.wait()
+            os.unlink(self.sock)
 
     def open_and_type(self, command):
         before = len(self.lines())

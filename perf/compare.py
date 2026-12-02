@@ -25,7 +25,15 @@ NOT_GATED = {"startup-to-first-frame", "scan-apps", "rss-kib"}
 
 
 def run_json(cmd, cwd):
-    out = subprocess.run(cmd, cwd=cwd, stdout=subprocess.PIPE, text=True, check=True).stdout
+    p = subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.PIPE, text=True)
+    try:
+        out = p.communicate()[0]
+    finally:
+        if p.poll() is None:
+            p.terminate()  # not kill: e2e.py has a session to clean up
+            p.wait()
+    if p.returncode:
+        sys.exit(f"{cmd[0]} {cmd[1:2]} failed")
     return [json.loads(l) for l in out.splitlines() if l.startswith("{")]
 
 
