@@ -80,6 +80,8 @@ pub const Ui = struct {
     visible: bool = false,
     /// Rows the list shows at once, set when the popup opens.
     page_rows: usize = 1,
+    /// How many rows the popup has space for.
+    popup_rows: usize = 1,
     scroll: usize = 0,
 
     pub fn init(dpy: *c.Display, screen: c_int) !Ui {
@@ -141,7 +143,7 @@ pub const Ui = struct {
     /// of the way down, and grabs the keyboard and pointer.
     pub fn show(self: *Ui, mon: Rect, time: c.Time, rows: usize) bool {
         const visible_rows: c_int = @intCast(std.math.clamp(rows, 1, max_rows));
-        self.page_rows = @intCast(visible_rows);
+        self.popup_rows = @intCast(visible_rows);
         self.height = 2 * pad + self.row_h + pad / 2 + visible_rows * self.row_h + 2 * border;
         self.width = @min(popup_width, mon.w - 2 * pad);
         const x = mon.x + @divTrunc(mon.w - self.width, 2);
@@ -227,27 +229,35 @@ pub const Ui = struct {
         x += self.text(x, text_y, self.width - x - pad, query, &self.fg);
         self.fill(&self.fg, x + 1, text_y - ascent, 2, ascent + self.font.*.descent);
 
-        // Keep the Selection in view.
+        // A heading that ends the list stays in view below the rest.
+        const pinned: usize = if (shown.len > 0 and rows[shown[shown.len - 1]].heading) 1 else 0;
+        const list = shown[0 .. shown.len - pinned];
+        const room = max_rows - pinned;
+        self.page_rows = @min(self.popup_rows, room);
+
+        // Keep the Selection in view, without leaving a gap below the list.
         if (selection < self.scroll) self.scroll = selection;
-        // A heading that ends the list can't be selected, so it comes into
-        // view with the entry before it.
-        var lowest = selection;
-        if (selection + 2 == shown.len and rows[shown[selection + 1]].heading) lowest += 1;
-        if (lowest >= self.scroll + max_rows) self.scroll = lowest + 1 - max_rows;
-        if (self.scroll > shown.len) self.scroll = 0;
+        if (selection >= self.scroll + room) self.scroll = selection + 1 - room;
+        self.scroll = @min(self.scroll, list.len -| room);
         // Keep a heading in view above the first entry of its section.
-        if (self.scroll > 0 and rows[shown[self.scroll - 1]].heading and lowest < self.scroll - 1 + max_rows) {
+        if (self.scroll > 0 and rows[list[self.scroll - 1]].heading and selection < self.scroll - 1 + room) {
             self.scroll -= 1;
         }
 
         // Redraw only the rows that differ from what's there.
-        const visible = shown[self.scroll..@min(shown.len, self.scroll + max_rows)];
+        const in_view = list[self.scroll..@min(list.len, self.scroll + room)];
         var changed: [max_rows]bool = @splat(false);
         for (&self.slots, &changed, 0..) |*slot, *ch, i| {
-            const now: Slot = if (i < visible.len) .{
-                .content = .{ .row = visible[i] },
-                .selected = self.scroll + i == selection,
-                .note = rows[visible[i]].secondary,
+            const row: ?usize = if (i < in_view.len)
+                in_view[i]
+            else if (pinned == 1 and i == in_view.len)
+                shown[shown.len - 1]
+            else
+                null;
+            const now: Slot = if (row) |idx| .{
+                .content = .{ .row = idx },
+                .selected = i < in_view.len and self.scroll + i == selection,
+                .note = rows[idx].secondary,
             } else if (i == 0) .{ .content = .no_matches } else .{};
             if (slot.same(now)) continue;
             slot.* = now;

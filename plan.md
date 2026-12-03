@@ -42,7 +42,7 @@ While a Mode is open, `Tab` / `↓` / `Ctrl+N` move the Selection down, and `Shi
 - Lists Workspaces, Windows and Applications together, under "Workspaces", "Windows" and "Applications" headings, in that order. Headings are never selectable, and a heading with no matches below it is hidden.
 - Each section is filtered and ranked on its own, so matches never compete across kinds. With an empty query each section is in its most-recently-used order.
 - With an empty query, only the 5 most recently visited Workspaces are listed, so the Windows section stays in view. Typing searches all Workspaces. When the list is cut short, the heading says so, e.g. `Workspaces  5 of 13 · type to search all`.
-- With an empty query, no Applications are listed. Their heading still appears at the end, as `Applications  type to search`, and scrolls into view with the last Window.
+- With an empty query, no Applications are listed. Their heading still appears, as `Applications  type to search`, and stays in view at the bottom however many Windows there are.
 - Application rows look and match as in Launch Mode. Workspace rows look and match as in Workspace Mode; Window rows look and match as in Window Mode.
 - With an empty query, the Selection is the Previous Window (the 2nd entry under "Windows"), so `Super+Space, Enter` flips back like Alt-Tab. Once you type, the Selection is the first match.
 - `Enter` acts on the Selection. `Shift+Enter` creates a new Workspace named after the query, as in Workspace Mode.

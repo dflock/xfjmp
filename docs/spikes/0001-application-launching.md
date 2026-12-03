@@ -1,6 +1,6 @@
 # Spike: Application launching
 
-Status: decided (see "Decisions" at the end), nothing built yet. Measured 2026-12-02 on an i7-6700K (Xubuntu, Xfce) with a ReleaseFast build.
+Status: decided (see "Decisions" at the end), built except for the last step. Measured 2026-12-02 on an i7-6700K (Xubuntu, Xfce) with a ReleaseFast build.
 
 ## Question
 
@@ -41,7 +41,7 @@ At 60 Hz one frame is 16.7 ms, so even the worst case above (0.2 ms) is about 1%
   - Two existing rules need adjusting:
     - **Headings:** today a heading is drawn only above a non-empty section. That needs an exception for a section marked "show heading when empty".
     - **Default Selection:** on an empty query it is "the 2nd entry of the last section". With an empty Applications section last, that would find nothing. It needs to become the 2nd entry of the last *non-empty* section, which is still the Previous Window.
-  - With many Windows, the heading sits below the visible rows. You see it when you scroll to the end, or as soon as you type.
+  - With many Windows, the heading would sit below the visible rows, so it is pinned to the bottom row and the list scrolls above it.
 - **Launch Mode** (`xfjmp launch`) is a new Mode that lists only Applications.
   - With an empty query, it lists recently launched Applications first, then the rest A–Z.
   - It has no default hotkey, like Window Mode.
