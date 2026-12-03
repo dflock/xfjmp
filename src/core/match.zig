@@ -72,7 +72,7 @@ const Prefix = enum {
 };
 
 /// As `scoreTerm`, but handling prefixes by `prefix`.
-fn scoreField(term: []const u8, field_full: []const u8, prefix: Prefix) ?Score {
+fn scoreField(term: []const u8, field_full: []const u8, comptime prefix: Prefix) ?Score {
     if (term.len == 0) return 0;
     if (term.len > max_term_len) return null;
     const field = field_full[0..@min(field_full.len, max_field_len)];
@@ -160,7 +160,7 @@ const later_field_penalty: Score = 8;
 
 /// Scores a query against a candidate's fields, or null if any term fails
 /// to match every field. An empty query matches everything with score 0.
-pub fn scoreFields(query: []const u8, fields: []const []const u8, how: Fields) ?Score {
+pub fn scoreFields(query: []const u8, fields: []const []const u8, comptime how: Fields) ?Score {
     var total: Score = 0;
     var terms = std.mem.tokenizeScalar(u8, query, ' ');
     while (terms.next()) |term| {
@@ -170,7 +170,12 @@ pub fn scoreFields(query: []const u8, fields: []const []const u8, how: Fields) ?
             // A boosted prefix can only be beaten by another.
             const settled = best != null and best.? >= min_prefix_score;
             if (settled and describing) break;
-            var s = scoreField(term, field, if (describing) .plain else if (settled) .boosted_only else .boosted) orelse continue;
+            var s = (if (describing)
+                scoreField(term, field, .plain)
+            else if (settled)
+                scoreField(term, field, .boosted_only)
+            else
+                scoreField(term, field, .boosted)) orelse continue;
             if (describing) s -= describing_penalty + later_field_penalty * @as(Score, @intCast(i));
             if (best == null or s > best.?) best = s;
         }
@@ -197,6 +202,20 @@ fn rankAmong(
     query: []const u8,
     candidates: []const []const []const u8,
     how: Fields,
+    subset: ?[]const usize,
+    out: []usize,
+) ![]usize {
+    // Settled here, so that scoring doesn't keep checking.
+    switch (how) {
+        inline else => |h| return rankBy(h, gpa, query, candidates, subset, out),
+    }
+}
+
+fn rankBy(
+    comptime how: Fields,
+    gpa: std.mem.Allocator,
+    query: []const u8,
+    candidates: []const []const []const u8,
     subset: ?[]const usize,
     out: []usize,
 ) ![]usize {
