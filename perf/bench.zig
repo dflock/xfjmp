@@ -71,7 +71,7 @@ fn benchScan(gpa: std.mem.Allocator, a: std.mem.Allocator) !void {
     var times: [200]u64 = undefined;
     for (0..10 + times.len) |i| {
         const t0 = now();
-        var apps = try Apps.scanDirs(gpa, &.{root}, .{ .desktops = "XFCE", .locale = .parse("en_GB.UTF-8") }, "/usr/local/bin:/usr/bin:/bin");
+        var apps = try Apps.scanDirs(gpa, &.{root}, .{ .desktops = "XFCE", .locale = .parse("en_GB.UTF-8") }, "/usr/local/bin:/usr/bin:/bin", null);
         const elapsed = now() - t0;
         if (apps.list.len != paths.len) return error.WrongCount;
         apps.deinit();

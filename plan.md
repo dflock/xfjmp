@@ -61,13 +61,13 @@ While a Mode is open, `Tab` / `↓` / `Ctrl+N` move the Selection down, and `Shi
 - Each row shows the Application's name, then its generic name or, failing that, its desktop file ID. Filtering matches the name, generic name and keywords. A match at the start of the name ranks first, and a name ranks above as good a match in the other two.
 - The Selection starts at the first entry, so `hotkey, Enter` Launches the last Application again.
 - `Enter` (or `Shift+Enter`) always starts a new instance, on the current Workspace, with `gio launch`.
-- Applications are read from `.desktop` files once, when the daemon starts.
+- Applications are read from `.desktop` files when the daemon starts, and again half a second after their folders stop changing (but never while a Mode is open). `Ctrl+R` covers what that misses: an `applications` folder that didn't exist at the last read, or a `TryExec` program installed later.
 
 ### All Modes
 
 - When Workspace or Window Mode opens, the Selection is the 2nd entry, so `hotkey, Enter` flips to the most recent other entry.
 - Matching is fzf-style fuzzy subsequence matching with bonuses for word starts and consecutive characters. Exact prefix matches rank first.
-- The list is a snapshot taken when the Mode opens and doesn't update while it's open. A chosen Window that has since closed is ignored quietly.
+- The list is a snapshot taken when the Mode opens and doesn't update while it's open, except that `Ctrl+R` refreshes it, rereads the Applications and keeps the query. A chosen Window that has since closed is ignored quietly.
 - The Mode appears centred on the monitor of the active Window, falling back to the pointer's monitor.
 - It closes on `Esc`, on focus loss and after any action.
 

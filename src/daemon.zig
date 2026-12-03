@@ -7,6 +7,7 @@ const core = @import("core");
 const xwm = @import("xwm.zig");
 const ipc = @import("ipc.zig");
 const ui_mod = @import("ui.zig");
+const Watcher = @import("watch.zig").Watcher;
 const trace = @import("trace.zig");
 const apps_mod = @import("apps.zig");
 const Apps = apps_mod.Apps;
@@ -45,6 +46,9 @@ const Section = struct {
     empty_query_limit: ?usize = null,
     ranker: core.match.Narrowing = .{},
 };
+
+/// Changes to the Applications come in bursts, as packages are installed.
+const rescan_delay_ms = 500;
 
 /// Every Application's row, in Application History order. Kept ready made,
 /// so that opening a Mode only has to copy it.
@@ -114,6 +118,9 @@ pub const Daemon = struct {
     ws_history: core.WorkspaceHistory,
     win_history: core.WindowHistory,
     apps: Apps,
+    app_watcher: Watcher,
+    /// When to read the Applications again, if they've changed.
+    rescan_at: ?i64 = null,
     app_history: core.AppHistory,
     app_rows: AppRows,
     app_state_file: StateFile,
@@ -161,6 +168,7 @@ pub const Daemon = struct {
             .ws_history = .init(gpa),
             .win_history = .init(gpa),
             .apps = .empty(gpa),
+            .app_watcher = .open(),
             .app_history = .init(gpa),
             .app_rows = .{ .arena = .init(gpa) },
             .app_state_file = try StateFile.init(gpa, "application-history"),
@@ -178,10 +186,7 @@ pub const Daemon = struct {
         const saved_apps = try self.app_state_file.read(gpa);
         defer gpa.free(saved_apps);
         try self.app_history.load(saved_apps);
-        if (Apps.scan(gpa)) |apps| {
-            self.apps = apps;
-        } else |err| log.err("scanning Applications: {t}", .{err});
-        self.rebuildAppRows();
+        self.rescan();
 
         try self.loop();
     }
@@ -192,6 +197,7 @@ pub const Daemon = struct {
         self.ws_history.deinit();
         self.win_history.deinit();
         self.apps.deinit();
+        self.app_watcher.close();
         self.app_history.deinit();
         self.app_rows.deinit();
         self.app_state_file.deinit(self.gpa);
@@ -215,15 +221,33 @@ pub const Daemon = struct {
                 .{ .fd = xfd, .events = c.POLLIN, .revents = 0 },
                 .{ .fd = self.listen_fd, .events = c.POLLIN, .revents = 0 },
                 .{ .fd = stop_pipe[0], .events = c.POLLIN, .revents = 0 },
+                // poll() ignores it if it's -1.
+                .{ .fd = self.app_watcher.fd, .events = c.POLLIN, .revents = 0 },
             };
-            if (c.poll(&fds, fds.len, -1) < 0) {
+            if (c.poll(&fds, fds.len, self.untilRescan()) < 0) {
                 if (c.__errno_location().* == c.EINTR) continue;
                 return error.PollFailed;
             }
             if (fds[2].revents != 0) return;
             if (fds[0].revents & (c.POLLHUP | c.POLLERR) != 0) return error.XConnectionLost;
             if (fds[1].revents & c.POLLIN != 0) self.accept();
+            if (fds[3].revents & c.POLLIN != 0 and self.app_watcher.drain()) self.rescan_at = nowMs() + rescan_delay_ms;
+            // Requests and key presses come first.
+            if (self.untilRescan() == 0 and fds[0].revents == 0) self.rescan();
         }
+    }
+
+    /// For poll(): how long until a rescan is due. Never, while a Mode is open.
+    fn untilRescan(self: *const Daemon) c_int {
+        const at = self.rescan_at orelse return -1;
+        if (self.mode != null) return -1;
+        return @intCast(std.math.clamp(at - nowMs(), 0, rescan_delay_ms));
+    }
+
+    fn nowMs() i64 {
+        var ts: c.struct_timespec = undefined;
+        _ = c.clock_gettime(c.CLOCK_MONOTONIC, &ts);
+        return @as(i64, ts.tv_sec) * 1000 + @divTrunc(@as(i64, ts.tv_nsec), 1_000_000);
     }
 
     fn accept(self: *Daemon) void {
@@ -307,6 +331,25 @@ pub const Daemon = struct {
         defer w.deinit();
         self.ws_history.serialize(&w.writer) catch return;
         self.state_file.write(w.written()) catch |err| log.err("saving Workspace History: {t}", .{err});
+    }
+
+    /// Reads the Applications again, keeping the old ones if that fails. An
+    /// open Mode's rows point at the old ones, so must be rebuilt after.
+    fn rescan(self: *Daemon) void {
+        self.rescan_at = null;
+        // This scan sees every change so far.
+        if (self.app_watcher.fd >= 0) _ = self.app_watcher.drain();
+        var apps = Apps.scan(self.gpa, self.app_watcher) catch |err| {
+            return log.err("scanning Applications: {t}", .{err});
+        };
+        const rows = AppRows.build(self.gpa, apps.list, &self.app_history) catch |err| {
+            apps.deinit();
+            return log.err("listing Applications: {t}", .{err});
+        };
+        self.app_rows.deinit();
+        self.apps.deinit();
+        self.apps = apps;
+        self.app_rows = rows;
     }
 
     fn rebuildAppRows(self: *Daemon) void {
@@ -599,6 +642,7 @@ pub const Daemon = struct {
         switch (self.ui.key(ev, &m.query, self.gpa)) {
             .none => {},
             .edited => try self.refilter(),
+            .reload => try self.reload(),
             .down => self.move(1),
             .up => self.move(-1),
             // A page keeps one row of overlap, so you can see where you were.
@@ -608,6 +652,24 @@ pub const Daemon = struct {
             .accept => self.acceptSelection(ev.time),
             .accept_create => self.createFromQuery(),
         }
+    }
+
+    /// Ctrl+R: reads the Applications again and refreshes the open Mode,
+    /// keeping the query.
+    fn reload(self: *Daemon) !void {
+        const m = &(self.mode orelse return);
+        self.rescan();
+        errdefer self.closeMode();
+        var fresh: Mode = .{ .kind = m.kind, .arena = .init(self.gpa) };
+        self.snapshot(&fresh) catch |err| {
+            fresh.arena.deinit();
+            return err;
+        };
+        fresh.query = m.query;
+        m.arena.deinit();
+        m.* = fresh;
+        self.ui.resize(m.rows.items.len);
+        try self.refilter();
     }
 
     /// Shift+Enter in Jump or Workspace Mode: a new Workspace named after the query.

@@ -50,9 +50,10 @@ zig build -Doptimize=ReleaseSmall --prefix ~/.local  # installs ~/.local/bin/xfj
 | `Shift+Tab` / `↑` / `Ctrl+P` / `Ctrl+K` | move Selection up                  |
 | `Page Down` / `Page Up`            | move Selection by a page                |
 | `Backspace`, `Ctrl+W`, `Ctrl+U`    | delete char, word, line                 |
+| `Ctrl+R`                           | refresh, rereading installed Applications |
 | `Esc`, `Ctrl+G`, click outside     | close                                   |
 
-Workspace History and Application History are saved in `$XDG_STATE_HOME/xfjmp/` (default `~/.local/state/xfjmp/`). Installed Applications are read when the daemon starts, and started with `gio launch`.
+Workspace History and Application History are saved in `$XDG_STATE_HOME/xfjmp/` (default `~/.local/state/xfjmp/`). Installed Applications are read when the daemon starts and when they change, and started with `gio launch`.
 
 ## License
 

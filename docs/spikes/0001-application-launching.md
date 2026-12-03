@@ -1,6 +1,6 @@
 # Spike: Application launching
 
-Status: decided (see "Decisions" at the end), built except for the last step. Measured 2026-12-02 on an i7-6700K (Xubuntu, Xfce) with a ReleaseFast build.
+Status: decided (see "Decisions" at the end), built. Measured 2026-12-02 on an i7-6700K (Xubuntu, Xfce) with a ReleaseFast build.
 
 ## Question
 
@@ -136,7 +136,7 @@ These are now in [GLOSSARY.md](../../GLOSSARY.md):
    - Run `compare.py`; only daemon startup should change.
 4. **Launch Mode, `gio launch` and Application History:** done. run `compare.py`; Jump, Window and Workspace Mode must not change at all.
 5. **Applications in Jump Mode** (done), including the empty `type to search` heading, with the chosen fields and re-scoring only the previous matches: run `compare.py`, which checks the per-keystroke budget.
-6. **inotify refresh and `Ctrl+R`.**
+6. **inotify refresh and `Ctrl+R`:** done.
 
 ## Decisions (agreed 2026-12-02)
 

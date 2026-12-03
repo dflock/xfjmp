@@ -22,3 +22,4 @@
 #include <time.h>
 #include <dirent.h>
 #include <ftw.h>
+#include <sys/inotify.h>

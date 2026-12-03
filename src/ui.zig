@@ -29,6 +29,7 @@ pub const Row = struct {
 pub const Key = union(enum) {
     none,
     edited,
+    reload,
     up,
     down,
     page_up,
@@ -142,9 +143,7 @@ pub const Ui = struct {
     /// Shows the popup centred horizontally on the given monitor, a quarter
     /// of the way down, and grabs the keyboard and pointer.
     pub fn show(self: *Ui, mon: Rect, time: c.Time, rows: usize) bool {
-        const visible_rows: c_int = @intCast(std.math.clamp(rows, 1, max_rows));
-        self.popup_rows = @intCast(visible_rows);
-        self.height = 2 * pad + self.row_h + pad / 2 + visible_rows * self.row_h + 2 * border;
+        self.setRows(rows);
         self.width = @min(popup_width, mon.w - 2 * pad);
         const x = mon.x + @divTrunc(mon.w - self.width, 2);
         const y = mon.y + @divTrunc(mon.h, 5);
@@ -174,6 +173,21 @@ pub const Ui = struct {
         _ = c.XSetInputFocus(self.dpy, self.win, c.RevertToParent, time);
         if (self.xic != null) c.XSetICFocus(self.xic);
         return true;
+    }
+
+    /// Fits the open popup to a different number of rows.
+    pub fn resize(self: *Ui, rows: usize) void {
+        if (!self.visible) return;
+        self.setRows(rows);
+        _ = c.XResizeWindow(self.dpy, self.win, @intCast(self.width), @intCast(self.height));
+        self.ensureBuffer();
+        self.scroll = 0;
+        self.stale = true;
+    }
+
+    fn setRows(self: *Ui, rows: usize) void {
+        self.popup_rows = std.math.clamp(rows, 1, max_rows);
+        self.height = 2 * pad + self.row_h + pad / 2 + @as(c_int, @intCast(self.popup_rows)) * self.row_h + 2 * border;
     }
 
     pub fn hide(self: *Ui) void {
@@ -399,6 +413,7 @@ pub const Ui = struct {
                     deleteWord(query);
                     return .edited;
                 },
+                c.XK_r => return .reload,
                 c.XK_g, c.XK_bracketleft => return .cancel,
                 else => return .none,
             }

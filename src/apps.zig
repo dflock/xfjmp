@@ -3,6 +3,7 @@
 const std = @import("std");
 const c = @import("c");
 const core = @import("core");
+const Watcher = @import("watch.zig").Watcher;
 const Allocator = std.mem.Allocator;
 const desktop_entry = core.desktop_entry;
 
@@ -24,19 +25,20 @@ pub const Apps = struct {
         return .{ .arena = .init(gpa), .list = &.{} };
     }
 
-    /// Reads every Application the environment makes available.
-    pub fn scan(gpa: Allocator) !Apps {
+    /// Reads every Application the environment makes available, and has
+    /// `watcher` watch the folders they come from.
+    pub fn scan(gpa: Allocator, watcher: ?Watcher) !Apps {
         var scratch: std.heap.ArenaAllocator = .init(gpa);
         defer scratch.deinit();
         return scanDirs(gpa, try dataDirs(scratch.allocator()), .{
             .desktops = env("XDG_CURRENT_DESKTOP") orelse "",
             .locale = .parse(env("LC_ALL") orelse env("LC_MESSAGES") orelse env("LANG") orelse ""),
-        }, env("PATH") orelse "");
+        }, env("PATH") orelse "", watcher);
     }
 
     /// Reads `<dir>/applications` for each of `dirs`; where two hold the
     /// same desktop file ID, the earlier one hides the later.
-    pub fn scanDirs(gpa: Allocator, dirs: []const []const u8, context: desktop_entry.Context, path_env: []const u8) !Apps {
+    pub fn scanDirs(gpa: Allocator, dirs: []const []const u8, context: desktop_entry.Context, path_env: []const u8, watcher: ?Watcher) !Apps {
         var scratch: std.heap.ArenaAllocator = .init(gpa);
         defer scratch.deinit();
         var apps: Apps = .empty(gpa);
@@ -46,6 +48,7 @@ pub const Apps = struct {
             .scratch = scratch.allocator(),
             .context = context,
             .path_env = path_env,
+            .watcher = watcher,
         };
         for (dirs) |d| {
             const root = try std.fmt.allocPrintSentinel(s.scratch, "{s}/applications", .{d}, 0);
@@ -106,12 +109,15 @@ const Scanner = struct {
     scratch: Allocator,
     context: desktop_entry.Context,
     path_env: []const u8,
+    watcher: ?Watcher,
     found: std.ArrayList(App) = .empty,
     seen: std.StringHashMapUnmanaged(void) = .empty,
     buf: std.ArrayList(u8) = .empty,
 
     fn scanDir(s: *Scanner, dir_path: [:0]const u8, id_prefix: []const u8, depth: usize) Allocator.Error!void {
         if (depth > max_depth) return;
+        // Watch first, so nothing can change unseen after being read.
+        if (s.watcher) |w| w.add(dir_path);
         const dir = c.opendir(dir_path) orelse return;
         defer _ = c.closedir(dir);
         while (c.readdir(dir)) |ent| {
@@ -256,7 +262,7 @@ const TestTree = struct {
     }
 
     fn expect(t: *TestTree, expected: []const []const u8) !void {
-        var apps = try Apps.scanDirs(testing.allocator, &.{ try t.at("a"), try t.at("b"), try t.at("missing") }, .{ .desktops = "XFCE" }, "/nonexistent:/bin");
+        var apps = try Apps.scanDirs(testing.allocator, &.{ try t.at("a"), try t.at("b"), try t.at("missing") }, .{ .desktops = "XFCE" }, "/nonexistent:/bin", null);
         defer apps.deinit();
         try testing.expectEqual(expected.len, apps.list.len);
         for (expected, apps.list) |e, app| {
@@ -293,7 +299,46 @@ test "scan: a symlink loop ends" {
     for ([_][]const u8{ "a", "a/applications" }) |d| try t.mkdir(d);
     try t.file("a/applications/x.desktop", "X", "");
     _ = c.symlink(try t.at("a/applications"), try t.at("a/applications/loop"));
-    var apps = try Apps.scanDirs(testing.allocator, &.{try t.at("a")}, .{}, "");
+    var apps = try Apps.scanDirs(testing.allocator, &.{try t.at("a")}, .{}, "", null);
     defer apps.deinit();
     try testing.expect(apps.list.len >= 1);
+}
+
+test "watching: changes to .desktop files and folders matter, others don't" {
+    var t = try TestTree.init();
+    defer t.deinit();
+    for ([_][]const u8{ "a", "a/applications" }) |d| try t.mkdir(d);
+    var w = Watcher.open();
+    defer w.close();
+    const scan = struct {
+        fn f(tree: *TestTree, watcher: Watcher) !usize {
+            var apps = try Apps.scanDirs(testing.allocator, &.{try tree.at("a")}, .{}, "", watcher);
+            defer apps.deinit();
+            return apps.list.len;
+        }
+    }.f;
+    try testing.expectEqual(0, try scan(&t, w));
+    try testing.expect(!w.drain());
+
+    try t.file("a/applications/mimeinfo.cache", "X", "");
+    try t.file("a/applications/.x.desktop", "X", "");
+    try testing.expect(!w.drain());
+    try t.file("a/applications/x.desktop", "X", "");
+    try testing.expect(w.drain());
+    try testing.expect(!w.drain());
+    _ = c.rename(try t.at("a/applications/x.desktop"), try t.at("a/applications/y.desktop"));
+    try testing.expect(w.drain());
+
+    // A new folder's contents are watched once it has been scanned.
+    try t.mkdir("a/applications/sub");
+    try testing.expect(w.drain());
+    try testing.expectEqual(1, try scan(&t, w));
+    try t.file("a/applications/sub/z.desktop", "Z", "");
+    try testing.expect(w.drain());
+    try testing.expectEqual(2, try scan(&t, w));
+    _ = c.unlink(try t.at("a/applications/sub/z.desktop"));
+    try testing.expect(w.drain());
+    _ = c.rmdir(try t.at("a/applications/sub"));
+    try testing.expect(w.drain());
+    try testing.expectEqual(1, try scan(&t, w));
 }
