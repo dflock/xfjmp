@@ -1,6 +1,10 @@
 # xfjmp
 
-xfjmp is a small, fast switcher for Workspaces and Windows on Xfce (X11). It also launches applications. You control it from the keyboard.
+A small, very fast, keyboard-driven Window & Workspace switcher and application launcher, for Xfce (X11).
+
+Speed is the main engineering goal: a resident daemon keeps everything it needs in memory, and a [performance suite](perf/README.md) checks the hot paths for regressions.
+
+![Jump Mode with the query "mu", listing matching Workspaces, Windows and Applications](docs/screenshot.png)
 
 - Jump Mode (the default): fuzzy-find Workspaces, Windows and Applications in one list, under separate headings. The list shows Applications once you type.
 - Window Mode: fuzzy-find any Window on any Workspace and jump to it.
