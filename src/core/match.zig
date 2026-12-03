@@ -6,6 +6,7 @@
 //! A term that is a prefix of a field scores far above any fuzzy match.
 
 const std = @import("std");
+const builtin = @import("builtin");
 
 pub const Score = i32;
 
@@ -73,6 +74,9 @@ const Prefix = enum {
 
 /// As `scoreTerm`, but handling prefixes by `prefix`.
 fn scoreField(term: []const u8, field_full: []const u8, comptime prefix: Prefix) ?Score {
+    // The checks cost a tenth of a keystroke here. Debug builds, which is how
+    // tests and fuzzing run this, keep them.
+    @setRuntimeSafety(builtin.mode == .debug);
     if (term.len == 0) return 0;
     if (term.len > max_term_len) return null;
     const field = field_full[0..@min(field_full.len, max_field_len)];
@@ -483,4 +487,34 @@ test "name_first: a name outranks as good a match in a description" {
     // Start of the name, word in a name, generic name, keyword, scattered.
     try testing.expectEqualSlices(usize, &.{ 4, 2, 0, 3, 1 }, try narrowing.rank(testing.allocator, "fire", &apps, &out));
     try testing.expectEqualSlices(usize, &.{2}, try narrowing.rank(testing.allocator, "fire browser", &apps, &out));
+}
+
+test "running out of memory leaves a Narrowing that can be used and freed" {
+    const S = struct {
+        fn exercise(gpa: std.mem.Allocator) !void {
+            var narrowing: Narrowing = .{};
+            defer narrowing.deinit(gpa);
+            const candidates = [_][]const []const u8{ &.{"Books"}, &.{"Email"}, &.{"Boots"} };
+            var out: [candidates.len]usize = undefined;
+            for ([_][]const u8{ "", "b", "bo", "e" }) |q| _ = try narrowing.rank(gpa, q, &candidates, &out);
+        }
+    };
+    try testing.checkAllAllocationFailures(testing.allocator, S.exercise, .{});
+}
+
+test "fuzz: scoring agrees with the reference" {
+    const S = struct {
+        fn one(_: void, smith: *testing.Smith) !void {
+            // Longer than the limits, to cross them.
+            var tb: [max_term_len + 8]u8 = undefined;
+            var fb: [max_field_len + 64]u8 = undefined;
+            const term = tb[0..smith.slice(&tb)];
+            const field = fb[0..smith.slice(&fb)];
+            try testing.expectEqual(referenceScoreTerm(term, field), scoreTerm(term, field));
+            const fields = [_][]const u8{ field, term };
+            _ = scoreFields(term, &fields, .equal);
+            _ = scoreFields(field, &fields, .name_first);
+        }
+    };
+    try testing.fuzz({}, S.one, .{ .corpus = &.{"\x02\x00\x00\x00bo\x05\x00\x00\x00Books"} });
 }

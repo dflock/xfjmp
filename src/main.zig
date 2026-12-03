@@ -8,6 +8,7 @@
 //!   xfjmp toggle       switch to the Previous Workspace
 
 const std = @import("std");
+const builtin = @import("builtin");
 const c = @import("c");
 const ipc = @import("ipc.zig");
 const Daemon = @import("daemon.zig").Daemon;
@@ -27,7 +28,11 @@ pub fn main(init: std.process.Init) !void {
     if (args.len < 2) return sendToDaemon(.{ .command = .jump });
 
     const cmd = args[1];
-    if (std.mem.eql(u8, cmd, "daemon")) return Daemon.run(init.gpa);
+    if (std.mem.eql(u8, cmd, "daemon")) {
+        // Release builds would otherwise get Zig's checking allocator, which
+        // is slower to open Modes with.
+        return Daemon.run(if (builtin.mode == .debug) init.gpa else std.heap.c_allocator);
+    }
     if (std.mem.eql(u8, cmd, "-h") or std.mem.eql(u8, cmd, "--help")) {
         std.debug.print("{s}", .{usage});
         return;

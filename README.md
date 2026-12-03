@@ -16,8 +16,13 @@ Needs Zig 0.17.1 and the X11, Xft, Xrandr and fontconfig development headers (`l
 
 ```sh
 zig build test                                       # unit tests
-zig build -Doptimize=ReleaseSmall --prefix ~/.local  # installs ~/.local/bin/xfjmp
+zig build fuzz --fuzz=200K                           # fuzz the parser, histories and matcher (~2 minutes)
+zig build integration                                # drive a real daemon in a private X session (~1 minute)
+zig build valgrind                                   # the same under Valgrind (~3 minutes)
+zig build -Doptimize=ReleaseSafe --prefix ~/.local  # installs ~/.local/bin/xfjmp
 ```
+
+`integration` and `valgrind` need `xvfb xfwm4 xfce4-settings xfconf xterm xdotool wmctrl dbus imagemagick x11-xserver-utils libglib2.0-bin`, Python 3 and, for the last, `valgrind`. To run only some of them: `zig build integration -- --only redraw`.
 
 ## Set up
 

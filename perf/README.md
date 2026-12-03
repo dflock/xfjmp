@@ -2,14 +2,14 @@
 
 ```sh
 zig build bench                                    # micro-benchmarks of src/core
-zig build -Doptimize=ReleaseSmall
+zig build -Doptimize=ReleaseSafe
 perf/e2e.py zig-out/bin/xfjmp                      # end to end, in a private Xvfb session
-perf/compare.py perf-baseline HEAD                 # before and after (about 6 minutes)
+perf/compare.py perf-baseline --base-optimize ReleaseSmall  # before and after (about 6 minutes)
 ```
 
 Needs `xvfb xfwm4 xfconf xterm xdotool wmctrl dbus` (dbus-run-session) and Python 3.
 
-- Everything is built ReleaseSmall, as xfjmp ships.
+- Everything is built ReleaseSafe, as xfjmp ships. It shipped as ReleaseSmall at first, so when comparing with a commit from then, pass `--base-optimize ReleaseSmall`.
 - `compare.py` works on commits, so commit first. It fails if a hot-path median is worse by more than 5%, by more than 20 µs (2 µs for micro-benchmarks), and in every round. Daemon startup and memory are reported only.
 - Both binaries run in one X session, alternating, pinned to their own cores. Idle-priority spinners stop those cores clocking down; without them, identical binaries differed by over 10%.
 - Xvfb has no GPU or compositor, so this is xfjmp's own work plus X round-trips, not time until pixels reach a screen.

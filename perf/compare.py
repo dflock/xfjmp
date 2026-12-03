@@ -3,7 +3,7 @@
 
 usage: perf/compare.py BASE [HEAD] [--rounds N] [--iterations N]
 
-Builds both (ReleaseSmall) in temporary git worktrees, alternates their
+Builds both (ReleaseSafe) in temporary git worktrees, alternates their
 benchmark and end-to-end runs, and prints a table. Exits 1 if a hot-path
 time is worse by more than 5% and by more than an absolute floor: 20 us end
 to end, 2 us for a micro-benchmark. It must also be worse in every round, which
@@ -41,6 +41,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("base")
     ap.add_argument("head", nargs="?", default="HEAD")
+    ap.add_argument("--base-optimize", default="ReleaseSafe", help="how BASE is built, if not as xfjmp ships now")
     ap.add_argument("--rounds", type=int, default=6)
     ap.add_argument("--iterations", type=int, default=15)
     args = ap.parse_args()
@@ -49,10 +50,10 @@ def main():
     tmp = tempfile.mkdtemp(prefix="xfjmp-perf-")
     trees, data, bench = {}, {}, set()
     try:
-        for side, ref in (("base", args.base), ("head", args.head)):
+        for side, ref, mode in (("base", args.base, args.base_optimize), ("head", args.head, "ReleaseSafe")):
             tree = trees[side] = os.path.join(tmp, side)
             subprocess.check_call(["git", "-C", REPO, "worktree", "add", "-q", "--detach", tree, ref])
-            subprocess.check_call(["zig", "build", "-Doptimize=ReleaseSmall", "install", "bench-build"], cwd=tree)
+            subprocess.check_call(["zig", "build", f"-Doptimize={mode}", "install", "bench-build"], cwd=tree)
         sides = ("base", "head")
         binaries = [os.path.join(trees[s], "zig-out/bin/xfjmp") for s in sides]
         for n in range(args.rounds):

@@ -1,0 +1,35 @@
+# Made once and kept until the daemon exits. integration.py fails if a
+# "one-off" is lost more than once.
+{
+   one-off XftDraw
+   Memcheck:Leak
+   match-leak-kinds: definite
+   fun:malloc
+   fun:XftDrawCreate
+   fun:ui.Ui.ensureBuffer
+}
+{
+   one-off font
+   Memcheck:Leak
+   match-leak-kinds: definite
+   fun:malloc
+   fun:XftFontOpenInfo
+}
+{
+   one-off font pattern
+   Memcheck:Leak
+   match-leak-kinds: definite
+   fun:realloc
+   ...
+   fun:FcFontRenderPrepare
+}
+{
+   one-off fontconfig configuration
+   Memcheck:Leak
+   match-leak-kinds: definite
+   fun:malloc
+   obj:*libfontconfig*
+   obj:*libfontconfig*
+   obj:*libfontconfig*
+   obj:*libexpat*
+}
