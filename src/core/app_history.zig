@@ -135,3 +135,41 @@ test "old entries are forgotten" {
     try testing.expectEqualStrings("104", h.ids.items[0]);
     try testing.expectEqualStrings("5", h.ids.items[max_entries - 1]);
 }
+
+test "running out of memory leaves a history that can be used and freed" {
+    const S = struct {
+        fn exercise(gpa: Allocator) !void {
+            var h: AppHistory = .init(gpa);
+            defer h.deinit();
+            try h.load("a\nb\nc\n");
+            try h.launched("d");
+            try h.launched("a");
+            gpa.free(try h.order(gpa, &.{ "c", "x", "a" }));
+        }
+    };
+    try testing.checkAllAllocationFailures(testing.allocator, S.exercise, .{});
+}
+
+test "fuzz: any saved file loads, and order is a permutation" {
+    const S = struct {
+        fn one(_: void, smith: *testing.Smith) !void {
+            var buf: [512]u8 = undefined;
+            const bytes = buf[0..smith.slice(&buf)];
+            var h: AppHistory = .init(testing.allocator);
+            defer h.deinit();
+            try h.load(bytes);
+            try testing.expect(h.ids.items.len <= max_entries);
+            const ids = [_][]const u8{ "a", "b", "", "a", "c" };
+            const got = try h.order(testing.allocator, &ids);
+            defer testing.allocator.free(got);
+            var seen: [ids.len]bool = @splat(false);
+            for (got) |i| {
+                try testing.expect(!seen[i]);
+                seen[i] = true;
+            }
+        }
+    };
+    // The file, after its length.
+    try testing.fuzz({}, S.one, .{ .corpus = &.{"\x07\x00\x00\x00" ++
+        "a\nc\n\na\n"} });
+}

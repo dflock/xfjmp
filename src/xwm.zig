@@ -10,6 +10,9 @@ pub const WindowId = c.Window;
 /// Marks a Window that is on every Workspace (`_NET_WM_DESKTOP`).
 pub const sticky: u32 = 0xFFFF_FFFF;
 
+/// Far more than anyone has; a count beyond this is bogus.
+const max_workspaces = 1024;
+
 pub const Atoms = struct {
     utf8_string: c.Atom,
     net_current_desktop: c.Atom,
@@ -61,6 +64,15 @@ pub const Window = struct {
     workspace: u32,
 };
 
+/// Xlib's own handler exits. A Window can close at any moment, so requests
+/// about one may fail; whatever asked sees no reply.
+fn ignoreError(_: ?*c.Display, ev: [*c]c.XErrorEvent) callconv(.c) c_int {
+    if (ev.*.error_code != c.BadWindow) {
+        std.log.err("X error {d} from request {d}", .{ ev.*.error_code, ev.*.request_code });
+    }
+    return 0;
+}
+
 pub const Wm = struct {
     dpy: *c.Display,
     screen: c_int,
@@ -69,6 +81,7 @@ pub const Wm = struct {
 
     pub fn open() !Wm {
         const dpy = c.XOpenDisplay(null) orelse return error.CannotOpenDisplay;
+        _ = c.XSetErrorHandler(ignoreError);
         const screen = c.XDefaultScreen(dpy);
         return .{
             .dpy = dpy,
@@ -137,7 +150,8 @@ pub const Wm = struct {
     }
 
     pub fn workspaceCount(self: *Wm) u32 {
-        return self.getCardinal(self.root, self.atoms.net_number_of_desktops) orelse 1;
+        // Any X client can set this, so don't allocate for whatever it says.
+        return @min(self.getCardinal(self.root, self.atoms.net_number_of_desktops) orelse 1, max_workspaces);
     }
 
     pub fn activeWindow(self: *Wm) WindowId {
@@ -185,8 +199,8 @@ pub const Wm = struct {
         defer gpa.free(ids);
 
         var list: std.ArrayList(Window) = .empty;
-        errdefer freeWindows(gpa, list.items);
         defer list.deinit(gpa);
+        errdefer for (list.items) |w| freeWindow(gpa, w);
 
         for (ids) |id| {
             if (id == exclude or !self.isSwitchable(id)) continue;
@@ -281,14 +295,21 @@ pub const Wm = struct {
         const count = try std.fmt.bufPrint(&count_buf, "{d}", .{names.len + 1});
         try run(gpa, &.{ "xfconf-query", "-c", "xfwm4", "-p", "/general/workspace_count", "-s", count });
 
-        var argv: std.ArrayList([]const u8) = .empty;
-        defer argv.deinit(gpa);
-        try argv.appendSlice(gpa, &.{ "xfconf-query", "-c", "xfwm4", "-p", "/general/workspace_names" });
-        for (names) |n| try argv.appendSlice(gpa, &.{ "-s", n });
-        try argv.appendSlice(gpa, &.{ "-s", name });
-        try run(gpa, argv.items);
+        try nameWorkspace(gpa, names, names.len, name);
     }
 };
+
+/// Sets the Workspaces' names to `names`, but with `name` at `index`, which
+/// may be one past the end.
+pub fn nameWorkspace(gpa: Allocator, names: []const []const u8, index: usize, name: []const u8) !void {
+    var argv: std.ArrayList([]const u8) = .empty;
+    defer argv.deinit(gpa);
+    try argv.appendSlice(gpa, &.{ "xfconf-query", "-c", "xfwm4", "-p", "/general/workspace_names" });
+    for (0..@max(names.len, index + 1)) |i| {
+        try argv.appendSlice(gpa, &.{ "-s", if (i == index) name else names[i] });
+    }
+    try run(gpa, argv.items);
+}
 
 pub fn freeNames(gpa: Allocator, names: [][]u8) void {
     for (names) |n| gpa.free(n);
@@ -296,11 +317,13 @@ pub fn freeNames(gpa: Allocator, names: [][]u8) void {
 }
 
 pub fn freeWindows(gpa: Allocator, list: []Window) void {
-    for (list) |w| {
-        gpa.free(w.title);
-        gpa.free(w.app);
-    }
+    for (list) |w| freeWindow(gpa, w);
     gpa.free(list);
+}
+
+fn freeWindow(gpa: Allocator, w: Window) void {
+    gpa.free(w.title);
+    gpa.free(w.app);
 }
 
 /// Runs a command and waits for it, with stdio detached.

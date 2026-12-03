@@ -36,12 +36,14 @@ pub const WorkspaceHistory = struct {
     pub fn visit(self: *WorkspaceHistory, index: u32, names: []const []const u8) Allocator.Error!void {
         const name: []const u8 = if (index < names.len) names[index] else "";
         if (self.find(index)) |pos| {
-            var e = self.entries.orderedRemove(pos);
-            if (!std.mem.eql(u8, e.name, name)) {
+            // Copy the name first: an entry removed by then would leak if that failed.
+            const entry = &self.entries.items[pos];
+            if (!std.mem.eql(u8, entry.name, name)) {
                 const new_name = try self.gpa.dupe(u8, name);
-                self.gpa.free(e.name);
-                e.name = new_name;
+                self.gpa.free(entry.name);
+                entry.name = new_name;
             }
+            const e = self.entries.orderedRemove(pos);
             self.entries.insertAssumeCapacity(0, e);
         } else {
             const owned = try self.gpa.dupe(u8, name);
@@ -68,6 +70,8 @@ pub const WorkspaceHistory = struct {
     /// are dropped; if two resolve to the same position, the more recent wins.
     pub fn namesChanged(self: *WorkspaceHistory, names: []const []const u8) Allocator.Error!void {
         var write: usize = 0;
+        // Freed entries mustn't outlive an early return.
+        var result: Allocator.Error!void = {};
         for (self.entries.items) |e| {
             const resolved = resolve(e, names) orelse {
                 self.gpa.free(e.name);
@@ -84,19 +88,19 @@ pub const WorkspaceHistory = struct {
             var updated = e;
             updated.index = resolved;
             if (!std.mem.eql(u8, e.name, names[resolved])) {
-                const new_name = self.gpa.dupe(u8, names[resolved]) catch |err| {
+                if (self.gpa.dupe(u8, names[resolved])) |new_name| {
+                    self.gpa.free(e.name);
+                    updated.name = new_name;
+                } else |err| {
                     // Keep the stale name; it is still a valid entry.
-                    self.entries.items[write] = updated;
-                    write += 1;
-                    return err;
-                };
-                self.gpa.free(e.name);
-                updated.name = new_name;
+                    result = err;
+                }
             }
             self.entries.items[write] = updated;
             write += 1;
         }
         self.entries.shrinkRetainingCapacity(write);
+        return result;
     }
 
     /// Writes the history as one `index<TAB>name` line per entry, most
@@ -268,4 +272,48 @@ test "load reconciles by name, then index, then drops" {
     const live = [_][]const u8{ "Email", "Code", "Writing", "Books" };
     try h.load(saved, &live);
     try expectIndices(&h, &.{ 3, 2, 1 });
+}
+
+test "running out of memory leaves a history that can be used and freed" {
+    const S = struct {
+        fn exercise(gpa: Allocator) !void {
+            var h: WorkspaceHistory = .init(gpa);
+            defer h.deinit();
+            try h.load("1\tBooks\n9\tGone\n2\tPendown\n0\tEmail\n3\tCode\n", &.{ "Email", "Code", "Writing", "Books" });
+            try h.visit(1, &.{ "Email", "Renamed", "Writing", "Books" });
+            try h.visit(4, &.{ "Email", "Renamed", "Writing", "Books", "New" });
+            // The first two go and later ones are renamed, so copying a name
+            // fails with freed entries behind it.
+            try h.namesChanged(&.{ "One", "Two", "Three" });
+        }
+    };
+    try testing.checkAllAllocationFailures(testing.allocator, S.exercise, .{});
+}
+
+test "fuzz: any saved file loads into a sound history" {
+    const S = struct {
+        fn one(_: void, smith: *testing.Smith) !void {
+            var buf: [512]u8 = undefined;
+            const bytes = buf[0..smith.slice(&buf)];
+            const all = [_][]const u8{ "Email", "Books", "", "Books", "Code" };
+            const names = all[0..smith.valueRangeAtMost(u8, 0, all.len)];
+            var h: WorkspaceHistory = .init(testing.allocator);
+            defer h.deinit();
+            try h.load(bytes, names);
+            try expectSound(&h, names.len);
+            try h.visit(smith.valueRangeAtMost(u8, 0, 8), names);
+            try h.namesChanged(all[0..2]);
+            try expectSound(&h, 2);
+        }
+
+        fn expectSound(h: *const WorkspaceHistory, count: usize) !void {
+            for (h.entries.items, 0..) |e, i| {
+                try testing.expect(e.index < count);
+                for (h.entries.items[0..i]) |other| try testing.expect(e.index != other.index);
+            }
+        }
+    };
+    // The file, after its length.
+    try testing.fuzz({}, S.one, .{ .corpus = &.{"\x24\x00\x00\x00" ++
+        "1\tBooks\n4294967295\tCode\n0\t\nx\n2\tEmail"} });
 }

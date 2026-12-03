@@ -127,6 +127,19 @@ pub const Daemon = struct {
     mode: ?Mode = null,
     /// Index of a Workspace being created, to switch to once it exists.
     pending_switch: ?u32 = null,
+    /// The Workspace last created, while its name might be overwritten.
+    created: ?Created = null,
+
+    /// xfsettingsd answers a new Workspace by naming it "Workspace N", which
+    /// may come after its real name, so that is set again if need be.
+    const Created = struct {
+        index: u32,
+        /// Owned.
+        name: []u8,
+        until: i64,
+
+        const window_ms = 1000;
+    };
 
     pub fn run(gpa: Allocator) !void {
         trace.init();
@@ -193,6 +206,7 @@ pub const Daemon = struct {
 
     fn deinit(self: *Daemon) void {
         self.closeMode();
+        self.forgetCreated();
         xwm.freeNames(self.gpa, self.names);
         self.ws_history.deinit();
         self.win_history.deinit();
@@ -307,6 +321,7 @@ pub const Daemon = struct {
             self.names = names;
             try self.ws_history.namesChanged(self.namesConst());
             self.save();
+            if (atom == a.net_desktop_names) self.keepCreatedName();
             if (self.pending_switch) |idx| {
                 if (idx < self.names.len) {
                     self.pending_switch = null;
@@ -324,6 +339,20 @@ pub const Daemon = struct {
             for (ids, live) |id, *l| l.* = @truncate(id);
             self.win_history.retain(live);
         }
+    }
+
+    fn keepCreatedName(self: *Daemon) void {
+        const made = self.created orelse return;
+        if (nowMs() > made.until) return self.forgetCreated();
+        if (made.index >= self.names.len or std.mem.eql(u8, self.names[made.index], made.name)) return;
+        xwm.nameWorkspace(self.gpa, self.namesConst(), made.index, made.name) catch |err| {
+            log.err("naming a new Workspace: {t}", .{err});
+        };
+    }
+
+    fn forgetCreated(self: *Daemon) void {
+        if (self.created) |made| self.gpa.free(made.name);
+        self.created = null;
     }
 
     fn save(self: *Daemon) void {
@@ -678,11 +707,14 @@ pub const Daemon = struct {
         if (m.kind == .windows or m.kind == .launch) return self.acceptSelection(c.CurrentTime);
         const name = std.mem.trim(u8, m.query.items, " ");
         if (name.len == 0) return;
+        // The query goes when the Mode closes.
         const owned = self.gpa.dupe(u8, name) catch return;
-        defer self.gpa.free(owned);
+        self.forgetCreated();
         const new_index: u32 = @intCast(self.names.len);
         self.closeMode();
+        self.created = .{ .index = new_index, .name = owned, .until = nowMs() + Created.window_ms };
         self.wm.createWorkspace(self.gpa, owned) catch |err| {
+            self.forgetCreated();
             log.err("creating Workspace: {t}", .{err});
             return;
         };

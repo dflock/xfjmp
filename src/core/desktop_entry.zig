@@ -240,3 +240,36 @@ test "the most specific localised name wins" {
     try expectName("plain", "C.UTF-8");
     try expectName("plain", "");
 }
+
+test "running out of memory is reported, and nothing leaks" {
+    const S = struct {
+        fn exercise(gpa: Allocator) !void {
+            var arena: std.heap.ArenaAllocator = .init(gpa);
+            defer arena.deinit();
+            _ = try parse(arena.allocator(), "[Desktop Entry]\nType=Application\nName=X\nGenericName=Y\nKeywords=a;b;\nExec=x\n", .{});
+        }
+    };
+    try testing.checkAllAllocationFailures(testing.allocator, S.exercise, .{});
+}
+
+test "fuzz: any file parses without a crash" {
+    const S = struct {
+        fn one(_: void, smith: *testing.Smith) !void {
+            var buf: [1024]u8 = undefined;
+            const bytes = buf[0..smith.slice(&buf)];
+            var locale_buf: [32]u8 = undefined;
+            const locale = locale_buf[0..smith.slice(&locale_buf)];
+            var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+            defer arena.deinit();
+            for ([_][]const u8{ "", "[Desktop Entry]\nType=Application\nName=X\nExec=x\n" }) |before| {
+                const file = try std.mem.concat(arena.allocator(), u8, &.{ before, bytes });
+                const e = try parse(arena.allocator(), file, .{ .desktops = "XFCE:GNOME", .locale = .parse(locale) }) orelse continue;
+                try testing.expect(e.name.len > 0);
+            }
+        }
+    };
+    // Each input is the file then the locale, each after its length.
+    const file = "Name[en_GB@x]=B\\s\\\nKeywords=a;b;\nTryExec=a\nOnlyShowIn=XFCE;\n[";
+    const seed = std.mem.toBytes(std.mem.nativeToLittle(u32, file.len)) ++ file.* ++ "\x05\x00\x00\x00en_GB".*;
+    try testing.fuzz({}, S.one, .{ .corpus = &.{&seed} });
+}
