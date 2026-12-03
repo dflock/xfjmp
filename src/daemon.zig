@@ -125,20 +125,23 @@ pub const Daemon = struct {
     app_rows: AppRows,
     app_state_file: StateFile,
     mode: ?Mode = null,
-    /// Index of a Workspace being created, to switch to once it exists.
-    pending_switch: ?u32 = null,
-    /// The Workspace last created, while its name might be overwritten.
+    /// The Workspace last created, until it has surely settled.
     created: ?Created = null,
 
-    /// xfsettingsd answers a new Workspace by naming it "Workspace N", which
-    /// may come after its real name, so that is set again if need be.
+    /// A new Workspace can take a while to appear, or never do so. Its name
+    /// can also be overwritten: xfsettingsd answers a new Workspace by naming
+    /// it "Workspace N", which may come after its real name.
     const Created = struct {
         index: u32,
         /// Owned.
         name: []u8,
+        via: xwm.Wm.Via,
         until: i64,
+        switched: bool = false,
+        /// So as not to fight a window manager that insists on its own names.
+        namings_left: u8 = 5,
 
-        const window_ms = 1000;
+        const window_ms = 2000;
     };
 
     pub fn run(gpa: Allocator) !void {
@@ -321,13 +324,7 @@ pub const Daemon = struct {
             self.names = names;
             try self.ws_history.namesChanged(self.namesConst());
             self.save();
-            if (atom == a.net_desktop_names) self.keepCreatedName();
-            if (self.pending_switch) |idx| {
-                if (idx < self.names.len) {
-                    self.pending_switch = null;
-                    self.wm.switchWorkspace(idx, c.CurrentTime);
-                }
-            }
+            self.settleCreated(atom == a.net_desktop_names);
         } else if (atom == a.net_active_window) {
             const id = self.wm.activeWindow();
             if (id != 0 and id != self.ui.win) try self.win_history.focus(@truncate(id));
@@ -341,11 +338,28 @@ pub const Daemon = struct {
         }
     }
 
-    fn keepCreatedName(self: *Daemon) void {
+    /// Switches to the Workspace being created once it exists, and names it.
+    fn settleCreated(self: *Daemon, names_changed: bool) void {
+        const made = if (self.created) |*m| m else return;
+        if (nowMs() > made.until) {
+            if (!made.switched) log.warn("the new Workspace \"{s}\" never appeared", .{made.name});
+            return self.forgetCreated();
+        }
+        if (made.index >= self.names.len) return;
+        if (!made.switched) {
+            made.switched = true;
+            self.wm.switchWorkspace(made.index, c.CurrentTime);
+        }
+        // xfconf was given the name already, which will change the names.
+        if (made.via == .xfconf and !names_changed) return;
+        if (made.namings_left == 0 or std.mem.eql(u8, self.names[made.index], made.name)) return;
+        made.namings_left -= 1;
+        self.nameCreated();
+    }
+
+    fn nameCreated(self: *Daemon) void {
         const made = self.created orelse return;
-        if (nowMs() > made.until) return self.forgetCreated();
-        if (made.index >= self.names.len or std.mem.eql(u8, self.names[made.index], made.name)) return;
-        xwm.nameWorkspace(self.gpa, self.namesConst(), made.index, made.name) catch |err| {
+        self.wm.nameWorkspace(self.gpa, made.via, self.namesConst(), made.index, made.name) catch |err| {
             log.err("naming a new Workspace: {t}", .{err});
         };
     }
@@ -712,13 +726,15 @@ pub const Daemon = struct {
         self.forgetCreated();
         const new_index: u32 = @intCast(self.names.len);
         self.closeMode();
-        self.created = .{ .index = new_index, .name = owned, .until = nowMs() + Created.window_ms };
-        self.wm.createWorkspace(self.gpa, owned) catch |err| {
-            self.forgetCreated();
+        const via = self.wm.addWorkspace(self.gpa) catch |err| {
             log.err("creating Workspace: {t}", .{err});
+            self.gpa.free(owned);
             return;
         };
-        self.pending_switch = new_index;
+        self.created = .{ .index = new_index, .name = owned, .via = via, .until = 0 };
+        if (via == .xfconf) self.nameCreated();
+        // From now, as xfconf-query can be slow.
+        self.created.?.until = nowMs() + Created.window_ms;
     }
 
     fn acceptSelection(self: *Daemon, time: c.Time) void {

@@ -1,6 +1,6 @@
 # xfjmp
 
-A small, very fast, keyboard-driven Window & Workspace switcher and application launcher, for Xfce (X11).
+A small, very fast, keyboard-driven Window & Workspace switcher and application launcher, for Xfce and other X11 desktops.
 
 Speed is the main engineering goal: a resident daemon keeps everything it needs in memory, and a [performance suite](perf/README.md) checks the hot paths for regressions.
 
@@ -26,7 +26,7 @@ zig build valgrind                                   # the same under Valgrind (
 zig build -Doptimize=ReleaseSafe --prefix ~/.local  # installs ~/.local/bin/xfjmp
 ```
 
-Both `integration` and `valgrind` need Python 3 and these packages: `xvfb xfwm4 xfce4-settings xfconf xterm xdotool wmctrl dbus imagemagick x11-xserver-utils libglib2.0-bin`. The `valgrind` step also needs the `valgrind` package. To run only some of the tests, name them: `zig build integration -- --only redraw`.
+Both `integration` and `valgrind` need Python 3 and these packages: `xvfb xfwm4 xfce4-settings xfconf xterm xdotool wmctrl dbus imagemagick x11-utils x11-xserver-utils libglib2.0-bin`. The `valgrind` step also needs the `valgrind` package. To run only some of the tests, name them: `zig build integration -- --only redraw`.
 
 ## Set up
 
@@ -38,7 +38,7 @@ Both `integration` and `valgrind` need Python 3 and these packages: `xvfb xfwm4 
 
    If the daemon isn't running, the first hotkey press starts it.
 
-2. Add keyboard shortcuts in **Settings → Keyboard → Application Shortcuts**:
+2. Add keyboard shortcuts. In Xfce, they are in **Settings → Keyboard → Application Shortcuts**:
 
    | Hotkey              | Command            |
    | ------------------- | ------------------ |
@@ -47,6 +47,14 @@ Both `integration` and `valgrind` need Python 3 and these packages: `xvfb xfwm4 
    | `Super+grave`       | `xfjmp toggle`     |
 
    Window Mode (`xfjmp windows`) and Launch Mode (`xfjmp launch`) have no default hotkey. If you want one, bind it here.
+
+## Other desktops
+
+xfjmp is made for Xfce, but it needs only X11 and a window manager that follows [EWMH](https://specifications.freedesktop.org/wm-spec/latest/). On other desktops, set the hotkeys with whatever tool the desktop has, or with `sxhkd`.
+
+- In a manual test, everything worked in Openbox, Metacity, Marco (MATE) and IceWM: listing, switching, toggling and creating Workspaces.
+- i3 does not let other programs add Workspaces, so `Shift+Enter` does nothing there.
+- xfjmp does not work on Wayland.
 
 ## Keys in a Mode
 

@@ -1,11 +1,11 @@
 # xfjmp
 
-A fast keyboard-driven switcher for Xfce that moves you between Workspaces and Windows, and Launches Applications.
+A fast keyboard-driven switcher for Xfce and other X11 desktops that moves you between Workspaces and Windows, and Launches Applications.
 
 ## Language
 
 **Workspace**:
-One of Xfce's named virtual screens, each holding its own set of Windows.
+One of the desktop's named virtual screens, each holding its own set of Windows.
 _Avoid_: Desktop, virtual desktop
 
 **Window**:

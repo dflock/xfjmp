@@ -1,6 +1,6 @@
 # xfjmp plan
 
-A small, fast, keyboard-driven Workspace and Window switcher, and application launcher, for Xfce (X11, xfwm4). See [GLOSSARY.md](GLOSSARY.md) for terminology and [docs/adr/](docs/adr/) for key decisions.
+A small, fast, keyboard-driven Workspace and Window switcher, and application launcher, for Xfce (X11, xfwm4) and other X11 desktops with an EWMH window manager. See [GLOSSARY.md](GLOSSARY.md) for terminology and [docs/adr/](docs/adr/) for key decisions.
 
 ## Shape
 
@@ -35,7 +35,7 @@ While a Mode is open, `Tab` / `↓` / `Ctrl+N` move the Selection down, and `Shi
 - Ordered by Workspace History (most recently visited first).
 - Each row shows the Workspace name, its Xfce number (1-based) and a dim list of the apps on it, e.g. `Minecraft · 3 · firefox, prismlauncher`.
 - Filtering matches the Workspace name only.
-- `Enter` switches to the Selection. `Shift+Enter` creates a new Workspace named after the query and switches to it. Plain `Enter` never creates one.
+- `Enter` switches to the Selection. `Shift+Enter` creates a new Workspace named after the query and switches to it. Plain `Enter` never creates one. xfwm4 is asked through xfconf, and other window managers through EWMH. If no Workspace appears within 2 seconds, the request is dropped.
 
 ### Jump Mode (the default)
 

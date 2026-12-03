@@ -1,5 +1,5 @@
 //! Reading and changing Workspace and Window state through EWMH on the root
-//! window, plus Workspace creation through xfconf.
+//! window. Creating a Workspace goes through xfconf if xfwm4 is running.
 
 const std = @import("std");
 const c = @import("c");
@@ -21,6 +21,7 @@ pub const Atoms = struct {
     net_active_window: c.Atom,
     net_client_list: c.Atom,
     net_client_list_stacking: c.Atom,
+    net_supporting_wm_check: c.Atom,
     net_wm_name: c.Atom,
     net_wm_desktop: c.Atom,
     net_wm_state: c.Atom,
@@ -43,6 +44,7 @@ pub const Atoms = struct {
             .net_active_window = intern(dpy, "_NET_ACTIVE_WINDOW"),
             .net_client_list = intern(dpy, "_NET_CLIENT_LIST"),
             .net_client_list_stacking = intern(dpy, "_NET_CLIENT_LIST_STACKING"),
+            .net_supporting_wm_check = intern(dpy, "_NET_SUPPORTING_WM_CHECK"),
             .net_wm_name = intern(dpy, "_NET_WM_NAME"),
             .net_wm_desktop = intern(dpy, "_NET_WM_DESKTOP"),
             .net_wm_state = intern(dpy, "_NET_WM_STATE"),
@@ -285,31 +287,62 @@ pub const Wm = struct {
         _ = c.XFlush(self.dpy);
     }
 
-    /// Appends a new Workspace with the given name via xfconf, the store
-    /// xfwm4 keeps Workspace count and names in.
-    pub fn createWorkspace(self: *Wm, gpa: Allocator, name: []const u8) !void {
-        const names = try self.workspaceNames(gpa);
-        defer freeNames(gpa, names);
+    /// Whether xfwm4 is the window manager. Asked each time, as it can change.
+    fn isXfwm4(self: *Wm) bool {
+        const check = self.getProp(self.root, self.atoms.net_supporting_wm_check, c.XA_WINDOW) orelse return false;
+        defer check.deinit();
+        const ids = check.longs();
+        if (ids.len == 0) return false;
+        const name = self.getProp(ids[0], self.atoms.net_wm_name, self.atoms.utf8_string) orelse return false;
+        defer name.deinit();
+        return std.mem.eql(u8, name.bytes(), "Xfwm4");
+    }
 
-        var count_buf: [16]u8 = undefined;
-        const count = try std.fmt.bufPrint(&count_buf, "{d}", .{names.len + 1});
-        try run(gpa, &.{ "xfconf-query", "-c", "xfwm4", "-p", "/general/workspace_count", "-s", count });
+    pub const Via = enum { xfconf, ewmh };
 
-        try nameWorkspace(gpa, names, names.len, name);
+    /// Asks for a Workspace to be added, and says how it asked. The window
+    /// manager may take a while, or ignore it.
+    pub fn addWorkspace(self: *Wm, gpa: Allocator) !Via {
+        const count = self.workspaceCount() + 1;
+        if (self.isXfwm4()) {
+            // The store xfwm4 keeps Workspace count and names in.
+            var buf: [16]u8 = undefined;
+            const arg = try std.fmt.bufPrint(&buf, "{d}", .{count});
+            try run(gpa, &.{ "xfconf-query", "-c", "xfwm4", "-p", "/general/workspace_count", "-s", arg });
+            return .xfconf;
+        }
+        self.sendRootMessage(self.root, self.atoms.net_number_of_desktops, .{ count, 0, 0, 0, 0 });
+        _ = c.XFlush(self.dpy);
+        return .ewmh;
+    }
+
+    /// Sets the Workspaces' names to `names`, but with `name` at `index`,
+    /// which may be one past the end.
+    pub fn nameWorkspace(self: *Wm, gpa: Allocator, via: Via, names: []const []const u8, index: usize, name: []const u8) !void {
+        const count = @max(names.len, index + 1);
+        switch (via) {
+            .xfconf => {
+                var argv: std.ArrayList([]const u8) = .empty;
+                defer argv.deinit(gpa);
+                try argv.appendSlice(gpa, &.{ "xfconf-query", "-c", "xfwm4", "-p", "/general/workspace_names" });
+                for (0..count) |i| {
+                    try argv.appendSlice(gpa, &.{ "-s", if (i == index) name else names[i] });
+                }
+                try run(gpa, argv.items);
+            },
+            .ewmh => {
+                var value: std.ArrayList(u8) = .empty;
+                defer value.deinit(gpa);
+                for (0..count) |i| {
+                    try value.appendSlice(gpa, if (i == index) name else names[i]);
+                    try value.append(gpa, 0);
+                }
+                _ = c.XChangeProperty(self.dpy, self.root, self.atoms.net_desktop_names, self.atoms.utf8_string, 8, c.PropModeReplace, value.items.ptr, @intCast(value.items.len));
+                _ = c.XFlush(self.dpy);
+            },
+        }
     }
 };
-
-/// Sets the Workspaces' names to `names`, but with `name` at `index`, which
-/// may be one past the end.
-pub fn nameWorkspace(gpa: Allocator, names: []const []const u8, index: usize, name: []const u8) !void {
-    var argv: std.ArrayList([]const u8) = .empty;
-    defer argv.deinit(gpa);
-    try argv.appendSlice(gpa, &.{ "xfconf-query", "-c", "xfwm4", "-p", "/general/workspace_names" });
-    for (0..@max(names.len, index + 1)) |i| {
-        try argv.appendSlice(gpa, &.{ "-s", if (i == index) name else names[i] });
-    }
-    try run(gpa, argv.items);
-}
 
 pub fn freeNames(gpa: Allocator, names: [][]u8) void {
     for (names) |n| gpa.free(n);
@@ -326,7 +359,7 @@ fn freeWindow(gpa: Allocator, w: Window) void {
     gpa.free(w.app);
 }
 
-/// Runs a command and waits for it, with stdio detached.
+/// Runs a command and waits for it to succeed, with stdio detached.
 fn run(gpa: Allocator, argv: []const []const u8) !void {
     var arena_state = std.heap.ArenaAllocator.init(gpa);
     defer arena_state.deinit();
@@ -346,5 +379,8 @@ fn run(gpa: Allocator, argv: []const []const u8) !void {
         c._exit(127);
     }
     var status: c_int = 0;
-    _ = c.waitpid(pid, &status, 0);
+    while (c.waitpid(pid, &status, 0) < 0) {
+        if (c.__errno_location().* != c.EINTR) return error.WaitFailed;
+    }
+    if (status != 0) return error.CommandFailed;
 }

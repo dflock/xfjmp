@@ -3,6 +3,5 @@ Type=Application
 Name=xfjmp
 Comment=Workspace and Window switcher daemon
 Exec=xfjmp daemon
-OnlyShowIn=XFCE;
 NoDisplay=true
 X-GNOME-Autostart-enabled=true

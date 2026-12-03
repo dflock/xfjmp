@@ -1,4 +1,4 @@
-//! xfjmp: a fast Workspace and Window switcher for Xfce.
+//! xfjmp: a fast Workspace and Window switcher for Xfce and other X11 desktops.
 //!
 //!   xfjmp daemon       run the resident daemon
 //!   xfjmp [jump]       open Jump Mode (the default)

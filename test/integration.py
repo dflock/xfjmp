@@ -229,7 +229,7 @@ def test_create_workspace(d):
     # As xfsettingsd calls unnamed ones.
     before = [f"Workspace {i + 1}" for i in range(count)]
     # In Xfce, xfsettingsd is what tells everyone the names in xfconf.
-    d.spawn("xfsettingsd", "--disable-wm-check")
+    settings = d.spawn("xfsettingsd", "--disable-wm-check")
     wait_for("the names", lambda: workspaces()[0] == before)
     d.open("workspaces")
     d.type(*"brand", "space", *"new")
@@ -241,6 +241,101 @@ def test_create_workspace(d):
     wait_for("another", lambda: workspaces() == (before + ["brand new", "more"], len(before) + 1))
     pause(0.5)
     check(f"the names stay: {workspaces()[0]}", workspaces()[0] == before + ["brand new", "more"])
+    # The other tests do without.
+    settings.terminate()
+    settings.wait()
+
+
+class OtherWm:
+    """Makes xfwm4 look like some other window manager, which still does what
+    EWMH asks."""
+
+    def __enter__(self):
+        self.root = Root()
+        self.was = int(re.search(r"0x\w+", out("xprop", "-root", "_NET_SUPPORTING_WM_CHECK"))[0], 16)
+        self.root.set("_NET_SUPPORTING_WM_CHECK", "WINDOW", 0xDEADBE)
+
+    def __exit__(self, *_):
+        self.root.set("_NET_SUPPORTING_WM_CHECK", "WINDOW", self.was)
+        self.root.close()
+
+
+def test_create_workspace_ewmh(d):
+    """Without xfconf, for other window managers."""
+    before = workspaces()[0]
+    # Fails if it's used.
+    break_xfconf(d)
+    with OtherWm():
+        d.open("workspaces")
+        d.type(*"caf", "space", *"two")
+        d.accept("shift+Return")
+        wait_for("the new Workspace", lambda: workspaces()[1] == len(before) and workspaces()[0][-1] == "caf two")
+        check("the others keep their place", len(workspaces()[0]) == len(before) + 1)
+        d.open("jump")
+        d.type(*"third")
+        d.accept("shift+Return")
+        wait_for("another", lambda: workspaces()[0][-2:] == ["caf two", "third"])
+        wait_for("a switch to it", lambda: current() == len(before) + 1)
+
+
+def break_xfconf(d):
+    """Restarts the daemon with an `xfconf-query` that fails."""
+    d.stop()
+    folder = os.path.join(d.dir, "bin")
+    os.mkdir(folder)
+    os.symlink("/bin/false", os.path.join(folder, "xfconf-query"))
+    d.env["PATH"] = folder + ":" + d.env["PATH"]
+    d.start()
+
+
+def test_create_workspace_fails(d):
+    """A later Workspace mustn't be taken for one that wasn't made."""
+    break_xfconf(d)
+    switch_to(d, 0)
+    count = len(workspaces()[0])
+    d.open("workspaces")
+    d.type(*"lost")
+    d.accept("shift+Return")
+    pause(0.3)
+    check("nothing was made", len(workspaces()[0]) == count)
+    subprocess.check_call(["wmctrl", "-n", str(count + 1)])
+    wait_for("another program's Workspace", lambda: len(workspaces()[0]) == count + 1)
+    pause(0.5)
+    check("no switch to it", current() == 0)
+    check("the failure was logged", "creating Workspace" in d.output())
+
+
+def test_create_workspace_ignored(d):
+    """The same, if the window manager ignores the request."""
+    switch_to(d, 0)
+    count = len(workspaces()[0])
+    xfwm = out("pgrep", "-x", "xfwm4", "-u", str(os.getuid())).split()
+    mine = [p for p in xfwm if f"DISPLAY={os.environ['DISPLAY']}\0".encode() in open(f"/proc/{p}/environ", "rb").read()]
+    with OtherWm():
+        # With no window manager, nothing answers.
+        os.kill(int(mine[0]), signal.SIGTERM)
+        wait_for("xfwm4 to stop", lambda: not os.path.exists(f"/proc/{mine[0]}") or "State:\tZ" in open(f"/proc/{mine[0]}/status").read())
+        # xfwm4 takes its properties with it.
+        root = Root()
+        root.set("_NET_NUMBER_OF_DESKTOPS", "CARDINAL", count)
+        root.close()
+        pause(0.3)
+        d.open("workspaces")
+        d.type(*"lost")
+        d.accept("shift+Return")
+        time.sleep(2.5)  # longer than the daemon waits
+    d.spawn("xfwm4", "--compositor=off")
+    wait_for("xfwm4", lambda: len(out("wmctrl", "-l").splitlines()) == WINDOWS and out("wmctrl", "-m").startswith("Name: Xfwm4"))
+    # It has the number in xfconf, which may not be the one it had.
+    subprocess.check_call(["wmctrl", "-n", str(count)])
+    wait_for("the Workspaces", lambda: len(out("wmctrl", "-d").splitlines()) == count)
+    subprocess.check_call(["wmctrl", "-s", "0"])
+    wait_for("the first Workspace", lambda: current() == 0)
+    subprocess.check_call(["wmctrl", "-n", str(count + 1)])
+    wait_for("another program's Workspace", lambda: len(workspaces()[0]) == count + 1)
+    pause(0.5)
+    check("no switch to it", current() == 0)
+    check("no name for it", "lost" not in workspaces()[0])
 
 
 def test_mouse(d):
