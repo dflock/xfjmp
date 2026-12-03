@@ -7,17 +7,22 @@ perf/e2e.py zig-out/bin/xfjmp                      # end to end, in a private Xv
 perf/compare.py perf-baseline --base-optimize ReleaseSmall  # before and after (about 6 minutes)
 ```
 
-Needs `xvfb xfwm4 xfconf xterm xdotool wmctrl dbus` (dbus-run-session) and Python 3.
+The suite needs Python 3 and these packages: `xvfb xfwm4 xfconf xterm xdotool wmctrl dbus` (for dbus-run-session).
 
-- Everything is built ReleaseSafe, as xfjmp ships. It shipped as ReleaseSmall at first, so when comparing with a commit from then, pass `--base-optimize ReleaseSmall`.
-- `compare.py` works on commits, so commit first. It fails if a hot-path median is worse by more than 5%, by more than 20 µs (2 µs for micro-benchmarks), and in every round. Daemon startup and memory are reported only.
-- Both binaries run in one X session, alternating, pinned to their own cores. Idle-priority spinners stop those cores clocking down; without them, identical binaries differed by over 10%.
-- Xvfb has no GPU or compositor, so this is xfjmp's own work plus X round-trips, not time until pixels reach a screen.
+- The suite builds everything as ReleaseSafe, which is how xfjmp ships. At first, xfjmp shipped as ReleaseSmall. To compare with a commit from then, pass `--base-optimize ReleaseSmall`.
+- `compare.py` works on commits, so commit first. It fails if a hot-path median meets all of these conditions:
+  - It is worse by more than 5%.
+  - It is worse by more than 20 µs (2 µs for micro-benchmarks).
+  - It is worse in every round.
+
+  It reports daemon startup and memory, but they cannot fail the comparison.
+- Both binaries run in one X session. They alternate, pinned to their own cores. Idle-priority spinners stop those cores from clocking down. Without the spinners, identical binaries differed by over 10%.
+- Xvfb has no GPU or compositor, so the times cover xfjmp's own work plus X round-trips. They do not include the time until pixels reach a screen.
 - The session has 13 Workspaces, 40 Windows and 300 `.desktop` files.
 
 ## Baseline
 
-Tag `perf-baseline`, 2026-12-02, i7-6700K. Times in µs; the micro-benchmarks and `key-*` are per keystroke.
+Tag `perf-baseline`, 2026-12-02, i7-6700K. Times are in µs. The micro-benchmarks and `key-*` are per keystroke.
 
 | | median | p95 |
 | --- | ---: | ---: |
@@ -36,5 +41,5 @@ Tag `perf-baseline`, 2026-12-02, i7-6700K. Times in µs; the micro-benchmarks an
 
 ## Checks on the suite itself
 
-- The same commit on both sides: every median within 2%, nothing flagged.
-- Head slowed on purpose by about 90 µs per key press: `key-jump`, `key-windows` and `key-workspaces` flagged, nothing else.
+- With the same commit on both sides, every median was within 2% and the suite flagged nothing.
+- With head slowed on purpose by about 90 µs per key press, the suite flagged `key-jump`, `key-windows` and `key-workspaces`, and nothing else.

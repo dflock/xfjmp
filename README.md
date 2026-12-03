@@ -1,18 +1,18 @@
 # xfjmp
 
-A small, fast, keyboard-driven Workspace and Window switcher, and application launcher, for Xfce (X11).
+xfjmp is a small, fast switcher for Workspaces and Windows on Xfce (X11). It also launches applications. You control it from the keyboard.
 
-- **Jump Mode** (the default): fuzzy-find Workspaces, Windows and Applications in one list, under separate headings. Applications are listed once you type.
-- **Window Mode**: fuzzy-find any Window on any Workspace and jump to it.
-- **Workspace Mode**: fuzzy-find a Workspace by name and switch to it; `Shift+Enter` creates a new one named after your query.
-- **Launch Mode**: fuzzy-find an installed Application and start it.
-- **Toggle**: flip straight back to the Previous Workspace, with no UI.
+- Jump Mode (the default): fuzzy-find Workspaces, Windows and Applications in one list, under separate headings. The list shows Applications once you type.
+- Window Mode: fuzzy-find any Window on any Workspace and jump to it.
+- Workspace Mode: fuzzy-find a Workspace by name and switch to it. `Shift+Enter` creates a new one named after your query.
+- Launch Mode: fuzzy-find an installed Application and start it.
+- Toggle: go straight back to the Previous Workspace, with no UI.
 
-See [plan.md](plan.md) for the full behaviour, [GLOSSARY.md](GLOSSARY.md) for terms and [docs/adr/](docs/adr/) for design decisions.
+[plan.md](plan.md) describes the full behaviour. [GLOSSARY.md](GLOSSARY.md) defines the terms. [docs/adr/](docs/adr/) records the design decisions.
 
 ## Build
 
-Needs Zig 0.17.1 and the X11, Xft, Xrandr and fontconfig development headers (`libx11-dev libxft-dev libxrandr-dev libfontconfig-dev` on Debian/Ubuntu).
+You need Zig 0.17.1 and the development headers for X11, Xft, Xrandr and fontconfig (`libx11-dev libxft-dev libxrandr-dev libfontconfig-dev` on Debian/Ubuntu).
 
 ```sh
 zig build test                                       # unit tests
@@ -22,7 +22,7 @@ zig build valgrind                                   # the same under Valgrind (
 zig build -Doptimize=ReleaseSafe --prefix ~/.local  # installs ~/.local/bin/xfjmp
 ```
 
-`integration` and `valgrind` need `xvfb xfwm4 xfce4-settings xfconf xterm xdotool wmctrl dbus imagemagick x11-xserver-utils libglib2.0-bin`, Python 3 and, for the last, `valgrind`. To run only some of them: `zig build integration -- --only redraw`.
+Both `integration` and `valgrind` need Python 3 and these packages: `xvfb xfwm4 xfce4-settings xfconf xterm xdotool wmctrl dbus imagemagick x11-xserver-utils libglib2.0-bin`. The `valgrind` step also needs the `valgrind` package. To run only some of the tests, name them: `zig build integration -- --only redraw`.
 
 ## Set up
 
@@ -42,7 +42,7 @@ zig build -Doptimize=ReleaseSafe --prefix ~/.local  # installs ~/.local/bin/xfjm
    | `Super+Shift+Space` | `xfjmp workspaces` |
    | `Super+grave`       | `xfjmp toggle`     |
 
-   Window Mode (`xfjmp windows`) and Launch Mode (`xfjmp launch`) have no default hotkey; bind one if you want it.
+   Window Mode (`xfjmp windows`) and Launch Mode (`xfjmp launch`) have no default hotkey. If you want one, bind it here.
 
 ## Keys in a Mode
 
@@ -58,7 +58,7 @@ zig build -Doptimize=ReleaseSafe --prefix ~/.local  # installs ~/.local/bin/xfjm
 | `Ctrl+R`                           | refresh, rereading installed Applications |
 | `Esc`, `Ctrl+G`, click outside     | close                                   |
 
-Workspace History and Application History are saved in `$XDG_STATE_HOME/xfjmp/` (default `~/.local/state/xfjmp/`). Installed Applications are read when the daemon starts and when they change, and started with `gio launch`.
+The daemon saves Workspace History and Application History in `$XDG_STATE_HOME/xfjmp/` (default `~/.local/state/xfjmp/`). It reads the installed Applications when it starts and when they change. It starts them with `gio launch`.
 
 ## License
 
