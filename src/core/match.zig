@@ -53,7 +53,7 @@ fn startsWithIgnoreCase(haystack: []const u8, needle: []const u8) bool {
 /// Scores one term against one field, or null if the term is not a
 /// case-insensitive subsequence of the field.
 pub fn scoreTerm(term: []const u8, field_full: []const u8) ?Score {
-    return scoreField(term, field_full, false);
+    return scoreField(term, field_full, .boosted);
 }
 
 /// The lowest score a prefix match can get, above any fuzzy match's.
@@ -62,19 +62,28 @@ comptime {
     std.debug.assert(min_prefix_score > max_term_len * (match_score + word_start_bonus + consecutive_bonus) + first_char_bonus);
 }
 
-/// As `scoreTerm`, but if `prefix_only`, only a prefix match is scored.
-fn scoreField(term: []const u8, field_full: []const u8, prefix_only: bool) ?Score {
+/// What to make of a term that is a prefix of the field.
+const Prefix = enum {
+    boosted,
+    /// Boosted, and nothing else is scored.
+    boosted_only,
+    /// Scored like any other match.
+    plain,
+};
+
+/// As `scoreTerm`, but handling prefixes by `prefix`.
+fn scoreField(term: []const u8, field_full: []const u8, prefix: Prefix) ?Score {
     if (term.len == 0) return 0;
     if (term.len > max_term_len) return null;
     const field = field_full[0..@min(field_full.len, max_field_len)];
     if (term.len > field.len) return null;
 
-    if (startsWithIgnoreCase(field_full, term)) {
+    if (prefix != .plain and startsWithIgnoreCase(field_full, term)) {
         // Shorter fields rank higher among prefix matches.
         const len_penalty: Score = @intCast(@min(field_full.len, 1000));
         return prefix_bonus + @as(Score, @intCast(term.len)) * match_score - len_penalty;
     }
-    if (prefix_only) return null;
+    if (prefix == .boosted_only) return null;
 
     // Most fields can't match, so rule them out before the DP. `earliest[i]`
     // is the first place term[0..=i] fits; term[i] can't go before it.
@@ -133,19 +142,37 @@ fn scoreField(term: []const u8, field_full: []const u8, prefix_only: bool) ?Scor
     return if (best > neg_inf) best else null;
 }
 
+/// How a candidate's fields count against each other.
+pub const Fields = enum {
+    /// All alike.
+    equal,
+    /// The first is its name and the rest describe it: the start of the name
+    /// beats anything else, and otherwise the name wins a near tie.
+    name_first,
+};
+
+/// Taken off a match in a describing field, plus a little more for each later
+/// field. Enough that a word in a name beats the same word starting a
+/// description (unless it's far along the name), but little enough that
+/// scattered letters in a name usually don't.
+const describing_penalty: Score = 24;
+const later_field_penalty: Score = 8;
+
 /// Scores a query against a candidate's fields, or null if any term fails
 /// to match every field. An empty query matches everything with score 0.
-pub fn scoreFields(query: []const u8, fields: []const []const u8) ?Score {
+pub fn scoreFields(query: []const u8, fields: []const []const u8, how: Fields) ?Score {
     var total: Score = 0;
     var terms = std.mem.tokenizeScalar(u8, query, ' ');
     while (terms.next()) |term| {
         var best: ?Score = null;
-        for (fields) |field| {
-            // A prefix match can only be beaten by another.
+        for (fields, 0..) |field, i| {
+            const describing = how == .name_first and i > 0;
+            // A boosted prefix can only be beaten by another.
             const settled = best != null and best.? >= min_prefix_score;
-            if (scoreField(term, field, settled)) |s| {
-                if (best == null or s > best.?) best = s;
-            }
+            if (settled and describing) break;
+            var s = scoreField(term, field, if (describing) .plain else if (settled) .boosted_only else .boosted) orelse continue;
+            if (describing) s -= describing_penalty + later_field_penalty * @as(Score, @intCast(i));
+            if (best == null or s > best.?) best = s;
         }
         total += best orelse return null;
     }
@@ -154,14 +181,14 @@ pub fn scoreFields(query: []const u8, fields: []const []const u8) ?Score {
 
 /// Filters and ranks candidates. Writes the indices of matching candidates
 /// into `out`, best first; ties keep their original (most-recent-first)
-/// order. Returns the filled prefix of `out`.
+/// order. All fields count alike. Returns the filled prefix of `out`.
 pub fn rank(
     gpa: std.mem.Allocator,
     query: []const u8,
     candidates: []const []const []const u8,
     out: []usize,
 ) ![]usize {
-    return rankAmong(gpa, query, candidates, null, out);
+    return rankAmong(gpa, query, candidates, .equal, null, out);
 }
 
 /// Like `rank`, but considers only the candidates indexed by `subset`.
@@ -169,6 +196,7 @@ fn rankAmong(
     gpa: std.mem.Allocator,
     query: []const u8,
     candidates: []const []const []const u8,
+    how: Fields,
     subset: ?[]const usize,
     out: []usize,
 ) ![]usize {
@@ -182,7 +210,7 @@ fn rankAmong(
     var n: usize = 0;
     for (0..count) |pos| {
         const i = if (subset) |s| s[pos] else pos;
-        if (scoreFields(query, candidates[i])) |s| {
+        if (scoreFields(query, candidates[i], how)) |s| {
             const inverted = @as(u32, @bitCast(s)) ^ 0x7fff_ffff;
             keys[n] = @as(u64, inverted) << 32 | @as(u32, @intCast(i));
             n += 1;
@@ -197,11 +225,12 @@ fn rankAmong(
 /// only lose matches, so when it extends the last one, only the last
 /// matches are scored again.
 pub const Narrowing = struct {
+    how: Fields = .equal,
     query: std.ArrayList(u8) = .empty,
     matches: std.ArrayList(usize) = .empty,
     started: bool = false,
 
-    /// As `rank`; `candidates` must be the same list on every call.
+    /// As `rank`, but weighing fields by `how`. `candidates` must be the same list on every call.
     pub fn rank(
         self: *Narrowing,
         gpa: std.mem.Allocator,
@@ -210,7 +239,7 @@ pub const Narrowing = struct {
         out: []usize,
     ) ![]usize {
         const extends = self.started and std.mem.startsWith(u8, query, self.query.items);
-        const ranked = try rankAmong(gpa, query, candidates, if (extends) self.matches.items else null, out);
+        const ranked = try rankAmong(gpa, query, candidates, self.how, if (extends) self.matches.items else null, out);
         self.started = false;
         self.query.clearRetainingCapacity();
         try self.query.appendSlice(gpa, query);
@@ -260,14 +289,14 @@ test "consecutive characters beat scattered ones" {
 
 test "every term must match some field" {
     const fields = [_][]const u8{ "Inbox - Thunderbird", "thunderbird", "Email" };
-    try testing.expect(scoreFields("thun email", &fields) != null);
-    try testing.expect(scoreFields("thun books", &fields) == null);
+    try testing.expect(scoreFields("thun email", &fields, .equal) != null);
+    try testing.expect(scoreFields("thun books", &fields, .equal) == null);
 }
 
 test "empty query matches everything" {
     const fields = [_][]const u8{"anything"};
-    try testing.expectEqual(@as(?Score, 0), scoreFields("", &fields));
-    try testing.expectEqual(@as(?Score, 0), scoreFields("   ", &fields));
+    try testing.expectEqual(@as(?Score, 0), scoreFields("", &fields, .equal));
+    try testing.expectEqual(@as(?Score, 0), scoreFields("   ", &fields, .equal));
 }
 
 test "rank filters and orders best first, ties keep input order" {
@@ -392,28 +421,47 @@ test "narrowing agrees with a full rank as a query is edited at random" {
         }
         cand.* = f;
     }
-    var narrowing: Narrowing = .{};
-    defer narrowing.deinit(testing.allocator);
-    var query: [8]u8 = undefined;
-    var len: usize = 0;
-    var got: [60]usize = undefined;
-    var want: [60]usize = undefined;
-    var nonempty: usize = 0;
-    for (0..20_000) |_| {
-        switch (r.uintLessThan(u8, 10)) {
-            0 => len = 0,
-            1, 2 => len -|= 1,
-            else => if (len < query.len) {
-                query[len] = alphabet[r.uintLessThan(usize, alphabet.len)];
-                len += 1;
-            },
+    for ([_]Fields{ .equal, .name_first }) |how| {
+        var narrowing: Narrowing = .{ .how = how };
+        defer narrowing.deinit(testing.allocator);
+        var query: [8]u8 = undefined;
+        var len: usize = 0;
+        var got: [60]usize = undefined;
+        var want: [60]usize = undefined;
+        var nonempty: usize = 0;
+        for (0..20_000) |_| {
+            switch (r.uintLessThan(u8, 10)) {
+                0 => len = 0,
+                1, 2 => len -|= 1,
+                else => if (len < query.len) {
+                    query[len] = alphabet[r.uintLessThan(usize, alphabet.len)];
+                    len += 1;
+                },
+            }
+            // Like an empty query in Jump Mode, some edits never reach the ranker.
+            if (r.uintLessThan(u8, 8) == 0) continue;
+            const a = try narrowing.rank(testing.allocator, query[0..len], &candidates, &got);
+            const b = try rankAmong(testing.allocator, query[0..len], &candidates, how, null, &want);
+            try testing.expectEqualSlices(usize, b, a);
+            if (len > 2 and a.len > 0) nonempty += 1;
         }
-        // Like an empty query in Jump Mode, some edits never reach the ranker.
-        if (r.uintLessThan(u8, 8) == 0) continue;
-        const a = try narrowing.rank(testing.allocator, query[0..len], &candidates, &got);
-        const b = try rank(testing.allocator, query[0..len], &candidates, &want);
-        try testing.expectEqualSlices(usize, b, a);
-        if (len > 2 and a.len > 0) nonempty += 1;
+        try testing.expect(nonempty > 1000);
     }
-    try testing.expect(nonempty > 1000);
+}
+
+test "name_first: a name outranks as good a match in a description" {
+    const apps = [_][]const []const u8{
+        &.{ "Settings Player", "Firefox Image", "" },
+        &.{ "Configure Things", "", "" },
+        &.{ "Mozilla Firefox", "Web Browser", "" },
+        &.{ "Other", "", "web firefox" },
+        &.{ "Firefox Firefox 16", "Terminal File", "" },
+        &.{ "Nothing", "", "" },
+    };
+    var narrowing: Narrowing = .{ .how = .name_first };
+    defer narrowing.deinit(testing.allocator);
+    var out: [apps.len]usize = undefined;
+    // Start of the name, word in a name, generic name, keyword, scattered.
+    try testing.expectEqualSlices(usize, &.{ 4, 2, 0, 3, 1 }, try narrowing.rank(testing.allocator, "fire", &apps, &out));
+    try testing.expectEqualSlices(usize, &.{2}, try narrowing.rank(testing.allocator, "fire browser", &apps, &out));
 }

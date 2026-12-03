@@ -84,7 +84,7 @@ fn benchScan(gpa: std.mem.Allocator, a: std.mem.Allocator) !void {
 }
 
 /// As benchRank, but narrowing as each sequence is typed, as a Mode does.
-fn benchNarrow(gpa: std.mem.Allocator, name: []const u8, candidates: []const []const []const u8) !void {
+fn benchNarrow(gpa: std.mem.Allocator, name: []const u8, how: core.match.Fields, candidates: []const []const []const u8) !void {
     const out = try gpa.alloc(usize, candidates.len);
     defer gpa.free(out);
     var times: [samples]u64 = undefined;
@@ -92,7 +92,7 @@ fn benchNarrow(gpa: std.mem.Allocator, name: []const u8, candidates: []const []c
         var keys: u64 = 0;
         const t0 = now();
         for (sequences) |seq| {
-            var narrowing: core.match.Narrowing = .{};
+            var narrowing: core.match.Narrowing = .{ .how = how };
             defer narrowing.deinit(gpa);
             for (1..seq.len + 1) |n| {
                 const r = try narrowing.rank(gpa, seq[0..n], candidates, out);
@@ -134,7 +134,7 @@ pub fn main() !void {
     try benchRank(gpa, "rank-workspaces", workspaces);
     try benchRank(gpa, "rank-windows", windows);
     try benchRank(gpa, "rank-apps", apps);
-    try benchNarrow(gpa, "narrow-windows", windows);
-    try benchNarrow(gpa, "narrow-apps", apps);
+    try benchNarrow(gpa, "narrow-windows", .equal, windows);
+    try benchNarrow(gpa, "narrow-apps", .name_first, apps);
     try benchScan(gpa, a);
 }

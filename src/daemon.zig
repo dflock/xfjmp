@@ -476,6 +476,7 @@ pub const Daemon = struct {
         try m.rows.appendSlice(arena, self.app_rows.rows);
         try m.targets.appendSlice(arena, self.app_rows.targets);
         try m.fields.appendSlice(arena, self.app_rows.fields);
+        section.ranker.how = .name_first;
         // Jump Mode only says they're there until you type.
         if (heading != null) section.empty_query_limit = 0;
         try endSection(m, &section);

@@ -58,7 +58,7 @@ While a Mode is open, `Tab` / `↓` / `Ctrl+N` move the Selection down, and `Shi
 ### Launch Mode
 
 - Lists installed Applications: those in Application History first (most recently Launched first), then the rest by name.
-- Each row shows the Application's name, then its generic name or, failing that, its desktop file ID. Filtering matches the name, generic name and keywords.
+- Each row shows the Application's name, then its generic name or, failing that, its desktop file ID. Filtering matches the name, generic name and keywords. A match at the start of the name ranks first, and a name ranks above as good a match in the other two.
 - The Selection starts at the first entry, so `hotkey, Enter` Launches the last Application again.
 - `Enter` (or `Shift+Enter`) always starts a new instance, on the current Workspace, with `gio launch`.
 - Applications are read from `.desktop` files once, when the daemon starts.
