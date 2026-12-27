@@ -8,6 +8,7 @@ A keyboard-driven Workspace/Window switcher and application launcher for X11, in
 - [plan.md](plan.md): before changing behaviour. It is the behavioural spec; update it in the same change, along with the README if users will notice.
 - [docs/adr/](docs/adr/): before changing the daemon/client split or how the UI is drawn.
 - [docs/spikes/0001-application-launching.md](docs/spikes/0001-application-launching.md): before changing how Applications are found or Launched.
+- [docs/issues/](docs/issues/): before starting a feature or fix, and when asked to write an issue. Issues are numbered Markdown files here, not GitHub issues.
 - [perf/README.md](perf/README.md): before measuring or claiming anything about speed.
 
 ## Layout
