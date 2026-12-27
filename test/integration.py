@@ -305,12 +305,20 @@ def test_create_workspace_fails(d):
     check("the failure was logged", "creating Workspace" in d.output())
 
 
+def on_this_display(pid):
+    try:
+        with open(f"/proc/{pid}/environ", "rb") as f:
+            return f"DISPLAY={os.environ['DISPLAY']}".encode() in f.read().split(b"\0")
+    except OSError:
+        return False  # another session's, starting or exiting
+
+
 def test_create_workspace_ignored(d):
     """The same, if the window manager ignores the request."""
     switch_to(d, 0)
     count = len(workspaces()[0])
     xfwm = out("pgrep", "-x", "xfwm4", "-u", str(os.getuid())).split()
-    mine = [p for p in xfwm if f"DISPLAY={os.environ['DISPLAY']}\0".encode() in open(f"/proc/{p}/environ", "rb").read()]
+    mine = [p for p in xfwm if on_this_display(p)]
     with OtherWm():
         # With no window manager, nothing answers.
         os.kill(int(mine[0]), signal.SIGTERM)
