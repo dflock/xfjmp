@@ -1,6 +1,6 @@
 # xfjmp
 
-A keyboard-driven Workspace/Window switcher and application launcher for X11, in Zig. One binary is both the resident daemon and the short-lived client that sends it a command over a Unix socket. Speed is the main engineering goal.
+A keyboard-driven Workspace/Window switcher and application launcher for X11, in Zig. One binary is both the resident daemon and the short-lived client that sends it a command over a Unix socket. Speed is the main engineering goal, and low memory use the second: where they conflict, speed wins.
 
 ## Read first
 
@@ -9,7 +9,7 @@ A keyboard-driven Workspace/Window switcher and application launcher for X11, in
 - [docs/adr/](docs/adr/): before changing the daemon/client split or how the UI is drawn.
 - [docs/spikes/0001-application-launching.md](docs/spikes/0001-application-launching.md): before changing how Applications are found or Launched.
 - [docs/issues/](docs/issues/): before starting a feature or fix, and when asked to write an issue. Issues are numbered Markdown files here, not GitHub issues.
-- [perf/README.md](perf/README.md): before measuring or claiming anything about speed.
+- [perf/README.md](perf/README.md): before measuring or claiming anything about speed or memory use.
 
 ## Layout
 
@@ -27,7 +27,7 @@ Commands and packages are in the README's Build section. `zig build test` always
 | `src/core/` | `zig build fuzz --fuzz=200K` |
 | anything the daemon, client or UI does | `zig build integration` (one test: `-- --only redraw`) |
 | memory ownership, or Xlib/Xft resources | `zig build valgrind` |
-| opening a Mode, key presses, matching or drawing | `perf/compare.py <base commit>`, which compares commits, so commit first |
+| opening a Mode, key presses, matching or drawing; what the daemon keeps in memory; libraries | `perf/compare.py <base commit>`, which compares commits, so commit first |
 
 Run one `integration` or `valgrind` session at a time. Each has its own X display and directories, but when sessions overlapped, one timed out waiting for its own `xfwm4` to start, and none of its tests ran. If you see that, rerun those tests alone with `--only` before suspecting xfjmp.
 

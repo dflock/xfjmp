@@ -5,7 +5,7 @@ usage: perf/e2e.py path/to/xfjmp [path/to/another] [--iterations N]
 
 Given two binaries, it alternates between them in the same session.
 
-Prints one JSON object per measurement, in nanoseconds (RSS in KiB).
+Prints one JSON object per measurement, in nanoseconds (memory in KiB).
 """
 import argparse
 import json
@@ -135,8 +135,9 @@ def measure(args, spawn):
             d.time_client()
         keys("Escape")
         time.sleep(0.05)
-        with open(f"/proc/{d.proc.pid}/status") as f:
-            d.record("rss-kib", next(int(l.split()[1]) for l in f if l.startswith("VmRSS")))
+        own, total = d.memory()
+        d.record("own-memory-kib", own)
+        d.record("rss-kib", total)
     for side, d in enumerate(daemons):
         d.stop()
         for name, v in d.results.items():

@@ -565,6 +565,29 @@ def test_redraw(d):
     check("something was compared", compared >= 24)
 
 
+def test_memory(d):
+    """Using the Modes must not make the daemon grow. This finds what
+    Valgrind doesn't: memory that is still in use, but never stops adding up."""
+    for i in range(30):
+        d.install(f"Firefox Writer {i}")
+    d.stop()
+    d.start()
+
+    def use(times):
+        for _ in range(times):
+            for command in ("jump", "workspaces", "windows", "launch"):
+                d.open(command)
+                d.type("f", "i", "Right", "ctrl+r", "BackSpace")
+                d.escape()
+
+    use(5)
+    before = d.memory()[0]
+    use(40)
+    grown = d.memory()[0] - before
+    print(f"      memory grew by {grown} KiB from {before}", flush=True)
+    check(f"memory settles, but it grew by {grown} KiB", grown <= 32)
+
+
 def test_request_while_open(d):
     d.open("workspaces")
     d.type("8")
@@ -731,8 +754,8 @@ def main(args, spawn):
     if not tests:
         sys.exit("no such test")
     for name, test in tests.items():
-        if args.valgrind and name == "idle":
-            print(f"skip  {name}: Valgrind itself uses CPU", flush=True)
+        if args.valgrind and name in ("idle", "memory"):
+            print(f"skip  {name}: it would measure Valgrind itself", flush=True)
             continue
         t0 = time.monotonic()
         apps = os.path.join(os.environ["XDG_DATA_HOME"], "applications")

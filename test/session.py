@@ -140,6 +140,13 @@ class Daemon:
         except FileNotFoundError:
             return []
 
+    def memory(self):
+        """Resident memory in KiB: the daemon's own, and in total. The total
+        is mostly libraries and fonts, whose pages other programs share."""
+        with open(f"/proc/{self.proc.pid}/status") as f:
+            fields = dict(l.split(":", 1) for l in f)
+        return tuple(int(fields[k].split()[0]) for k in ("RssAnon", "VmRSS"))
+
     def request(self, command):
         try:
             with socket.socket(socket.AF_UNIX) as s:

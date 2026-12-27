@@ -101,4 +101,5 @@ While a Mode is open, `Tab` / `↓` / `Ctrl+N` move the Selection down, and `Shi
   - Application History
   - parsing `.desktop` files
 - The X/Xft layer is a thin shell around the core. `zig build integration` tests it by driving a real daemon in a private X session, and `zig build valgrind` runs the same tests under Valgrind.
-- The [performance suite](perf/README.md) compares two commits and fails if a hot path gets slower.
+- Speed is the main goal and low memory use the second. Where they conflict, speed wins.
+- The [performance suite](perf/README.md) compares two commits and fails if a hot path gets slower or the daemon uses more memory. An integration test checks that the daemon doesn't grow with use.

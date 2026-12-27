@@ -2,7 +2,7 @@
 
 A small, very fast, keyboard-driven Window & Workspace switcher and application launcher, for Xfce and other X11 desktops.
 
-Speed is the main engineering goal: a resident daemon keeps everything it needs in memory, and a [performance suite](perf/README.md) checks the hot paths for regressions.
+Speed is the main engineering goal: a resident daemon keeps everything it needs in memory, and a [performance suite](perf/README.md) checks the hot paths for regressions. Low memory use comes second, and the suite checks that too.
 
 ![Jump Mode with the query "mu", listing matching Workspaces, Windows and Applications](docs/screenshot.png)
 

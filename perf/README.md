@@ -15,7 +15,14 @@ The suite needs Python 3 and these packages: `xvfb xfwm4 xfconf xterm xdotool wm
   - It is worse by more than 20 µs (2 µs for micro-benchmarks).
   - It is worse in every round.
 
-  It also reports daemon startup, the Application scan and memory, but they cannot fail the comparison.
+  It also reports daemon startup and the Application scan, but they cannot fail the comparison.
+- It also fails if the daemon uses more memory in every round, by more than these limits:
+  - `own-memory-kib`: 64 KiB. This is the memory that belongs to the daemon alone (`RssAnon`), such as its heap. It is the number to keep small. It hardly varies between runs, so the limit is tight.
+  - `rss-kib`: 5%. This is everything resident, as `top` shows it. Most of it is libraries, fonts and locale data, whose pages are mostly shared with other programs. It varies by over 100 KiB, and system updates change it. The limit is there to catch costs such as a new library.
+
+  If a change is worth more memory than that, say so in its commit message.
+- Many small rises can each stay under the limits. To see their sum, compare with an older commit.
+- `compare.py` measures memory after a fixed amount of use. `zig build integration -- --only memory` checks that it doesn't keep growing.
 - Both binaries run in one X session. They alternate, pinned to their own cores. Idle-priority spinners stop those cores from clocking down. Without the spinners, identical binaries differed by over 10%. They must yield: on Linux 7.0, spinners that did not yield made `open-jump` take 450 ms instead of 5.
 - Xvfb has no GPU or compositor, so the times cover xfjmp's own work plus X round-trips. They do not include the time until pixels reach a screen.
 - The session has 13 Workspaces, 40 Windows and 300 `.desktop` files.

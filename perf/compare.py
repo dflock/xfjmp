@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Compares two commits' performance.
+"""Compares two commits' speed and memory use.
 
 usage: perf/compare.py BASE [HEAD] [--rounds N] [--iterations N]
 
@@ -8,6 +8,8 @@ benchmark and end-to-end runs, and prints a table. Exits 1 if a hot-path
 time is worse by more than 5% and by more than an absolute floor: 20 us end
 to end, 2 us for a micro-benchmark. It must also be worse in every round, which
 is what separates a regression from noise.
+
+The daemon's memory is held to limits too, by the same rule. See LIMITS.
 """
 import argparse
 import json
@@ -21,7 +23,16 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
-NOT_GATED = {"startup-to-first-frame", "scan-apps", "rss-kib"}
+NOT_GATED = {"startup-to-first-frame", "scan-apps"}
+# How much worse is a regression: by more than this fraction, and by more than
+# this much. In nanoseconds, or KiB for memory.
+E2E_LIMIT, BENCH_LIMIT = (0.05, 20_000), (0.05, 2_000)
+LIMITS = {
+    # Hardly varies, so even a small rise is real.
+    "own-memory-kib": (0, 64),
+    # Varies by over 100 KiB. This is to catch a new library, or the like.
+    "rss-kib": (0.05, 256),
+}
 
 
 def run_json(cmd, cwd):
@@ -81,7 +92,7 @@ def main():
     failed = []
     print(f"{'':24}{'base med':>11}{'head med':>11}{'change':>9}{'base p95':>11}{'head p95':>11}")
     for name, d in data.items():
-        scale = 1 if name == "rss-kib" else 1000
+        scale = 1 if name.endswith("-kib") else 1000
         if len(d) < 2:
             side, v = next(iter(d.items()))
             print(f"{name:24}  only in {side}: {statistics.median(v['median']) / scale:.1f}")
@@ -90,13 +101,13 @@ def main():
         p = {s: statistics.median(d[s]["p95"]) for s in d}
         deltas = [h - b for b, h in zip(d["base"]["median"], d["head"]["median"])]
         delta = statistics.median(deltas)
-        floor = 2_000 if name in bench else 20_000
-        bad = name not in NOT_GATED and min(deltas) > 0 and delta > 0.05 * m["base"] and delta > floor
+        fraction, floor = LIMITS.get(name, BENCH_LIMIT if name in bench else E2E_LIMIT)
+        bad = name not in NOT_GATED and min(deltas) > 0 and delta > fraction * m["base"] and delta > floor
         if bad:
             failed.append(name)
         print(f"{name:24}{m['base'] / scale:11.1f}{m['head'] / scale:11.1f}{delta / m['base']:+9.1%}"
               f"{p['base'] / scale:11.1f}{p['head'] / scale:11.1f}{'  WORSE' if bad else ''}")
-    print("times in us; rss in KiB")
+    print("times in us; memory in KiB")
     if failed:
         sys.exit("regressed: " + ", ".join(failed))
 
