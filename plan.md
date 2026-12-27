@@ -89,10 +89,14 @@ While a Mode is open, `Tab` / `↓` / `Ctrl+N` move the Selection down, and `Shi
 
 ## Engineering
 
-- Pin the latest stable Zig release in `build.zig.zon` (`minimum_zig_version`). Install it via a tarball or `mise`.
-- Link the system libX11, libXft and fontconfig dynamically.
-- The core contains no X code and is unit-tested with `zig build test`. It covers:
+- Pin the latest stable Zig release in `build.zig.zon` (`minimum_zig_version`). Install it from the official tarball.
+- Link the system libX11, libXft, libXrandr and fontconfig dynamically.
+- Ship as ReleaseSafe. Safety checks are off only in the matcher's inner loop, which is fuzzed in Debug instead.
+- The core contains no X code. It is unit-tested with `zig build test` and fuzzed with `zig build fuzz`. It covers:
   - matching and ranking
   - Workspace History, including the swap/rename rewrite, persistence and reconciliation on load
   - Window History
-- The X/Xft layer is a thin shell around the core and is checked by hand.
+  - Application History
+  - parsing `.desktop` files
+- The X/Xft layer is a thin shell around the core. `zig build integration` tests it by driving a real daemon in a private X session, and `zig build valgrind` runs the same tests under Valgrind.
+- The [performance suite](perf/README.md) compares two commits and fails if a hot path gets slower.
