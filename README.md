@@ -66,6 +66,9 @@ xfjmp is made for Xfce, but it needs only X11 and a window manager that follows 
 | `Tab` / `↓` / `Ctrl+N` / `Ctrl+J`  | move Selection down                     |
 | `Shift+Tab` / `↑` / `Ctrl+P` / `Ctrl+K` | move Selection up                  |
 | `Page Down` / `Page Up`            | move Selection by a page                |
+| `→` / `Super`                      | next Mode, keeping the query            |
+| `←` / `Shift+Super`                | previous Mode, keeping the query        |
+| `Backspace` with an empty query    | back to Jump Mode                       |
 | `Backspace`, `Ctrl+W`, `Ctrl+U`    | delete char, word, line                 |
 | `Ctrl+R`                           | refresh, rereading installed Applications |
 | `Esc`, `Ctrl+G`, click outside     | close                                   |

@@ -68,6 +68,21 @@ class Daemon(session.Daemon):
         self.record(f"open-{command}", int(got[0][1]))
         self.record(f"key-{command}", *(int(g[1]) for g in got[1:]))
 
+    def rotate(self):
+        """Times rotating to each Mode; records nothing if the binary can't."""
+        before = len(self.lines())
+        self.request("jump")
+        wait_for("jump to open", lambda: len(self.lines()) > before)
+        modes = ("workspaces", "windows", "launch", "jump")
+        keys(*["Right"] * len(modes))
+        wait_for("rotate frames", lambda: len(self.lines()) >= before + 1 + len(modes))
+        keys("Escape")
+        time.sleep(0.03)
+        for mode, line in zip(modes, self.lines()[before + 1:]):
+            label, ns = line.split()
+            if label == "rotate":
+                self.record(f"rotate-{mode}", int(ns))
+
     def supports(self, command):
         usage = subprocess.run([self.binary, "--help"], stderr=subprocess.PIPE, text=True).stderr
         return f"xfjmp {command}" in usage or command == "jump"
@@ -105,6 +120,12 @@ def measure(args, spawn):
             d.open_and_type(command)
             del d.results[f"open-{command}"], d.results[f"key-{command}"]
         alternate(args.iterations, lambda d: d in having and d.open_and_type(command))
+
+    for d in daemons:
+        d.rotate()
+        for name in [n for n in d.results if n.startswith("rotate-")]:
+            del d.results[name]
+    alternate(args.iterations, Daemon.rotate)
 
     # The client, with Jump Mode already open so the daemon does nothing.
     for d in daemons:

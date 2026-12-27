@@ -16,7 +16,31 @@ const Allocator = std.mem.Allocator;
 
 const log = std.log.scoped(.xfjmp);
 
-const ModeKind = enum { jump, windows, workspaces, launch };
+/// Rotating goes through them in the order of `next`.
+const ModeKind = enum {
+    jump,
+    workspaces,
+    windows,
+    launch,
+
+    fn next(self: ModeKind) ModeKind {
+        return switch (self) {
+            .jump => .workspaces,
+            .workspaces => .windows,
+            .windows => .launch,
+            .launch => .jump,
+        };
+    }
+
+    fn previous(self: ModeKind) ModeKind {
+        return switch (self) {
+            .jump => .launch,
+            .workspaces => .jump,
+            .windows => .workspaces,
+            .launch => .windows,
+        };
+    }
+};
 
 /// SIGTERM and SIGINT write to this pipe so the loop can exit and remove the
 /// socket. A flag alone could be set just before poll() and go unseen.
@@ -413,9 +437,13 @@ pub const Daemon = struct {
     // ---- Modes ---------------------------------------------------------
 
     fn openMode(self: *Daemon, kind: ModeKind) !void {
-        if (self.mode) |m| {
+        if (self.mode) |*m| {
             if (m.kind == kind) return;
-            self.closeMode();
+            // Closing the popup first would queue a FocusOut, which would
+            // then close the new Mode.
+            m.query.clearRetainingCapacity();
+            try self.replaceMode(kind);
+            return trace.drawn(self.wm.dpy);
         }
 
         var mode: Mode = .{ .kind = kind, .arena = .init(self.gpa) };
@@ -686,6 +714,9 @@ pub const Daemon = struct {
             .none => {},
             .edited => try self.refilter(),
             .reload => try self.reload(),
+            .next_mode => try self.rotate(m.kind.next()),
+            .previous_mode => try self.rotate(m.kind.previous()),
+            .jump_mode => if (m.kind != .jump) try self.rotate(.jump),
             .down => self.move(1),
             .up => self.move(-1),
             // A page keeps one row of overlap, so you can see where you were.
@@ -700,10 +731,23 @@ pub const Daemon = struct {
     /// Ctrl+R: reads the Applications again and refreshes the open Mode,
     /// keeping the query.
     fn reload(self: *Daemon) !void {
-        const m = &(self.mode orelse return);
+        const kind = (self.mode orelse return).kind;
         self.rescan();
+        try self.replaceMode(kind);
+    }
+
+    /// Changes the open Mode to another, keeping the query.
+    fn rotate(self: *Daemon, kind: ModeKind) !void {
+        trace.relabel("rotate");
+        try self.replaceMode(kind);
+    }
+
+    /// Puts a fresh Mode in place of the open one, keeping the query. The
+    /// popup stays up, with its grabs.
+    fn replaceMode(self: *Daemon, kind: ModeKind) !void {
+        const m = &(self.mode orelse return);
         errdefer self.closeMode();
-        var fresh: Mode = .{ .kind = m.kind, .arena = .init(self.gpa) };
+        var fresh: Mode = .{ .kind = kind, .arena = .init(self.gpa) };
         self.snapshot(&fresh) catch |err| {
             fresh.arena.deinit();
             return err;

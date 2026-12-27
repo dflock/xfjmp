@@ -20,6 +20,11 @@ pub fn begin(what: []const u8) void {
     started = now();
 }
 
+/// Says more exactly what was begun, once that's known.
+pub fn relabel(what: []const u8) void {
+    if (fd >= 0) label = what;
+}
+
 /// Records the time since `begin`, once the X server has finished drawing.
 pub fn drawn(dpy: *c.Display) void {
     if (fd < 0 or label.len == 0) return;

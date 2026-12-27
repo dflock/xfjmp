@@ -30,6 +30,9 @@ pub const Key = union(enum) {
     none,
     edited,
     reload,
+    next_mode,
+    previous_mode,
+    jump_mode,
     up,
     down,
     page_up,
@@ -391,7 +394,15 @@ pub const Ui = struct {
             c.XK_Page_Down, c.XK_KP_Page_Down => return .page_down,
             c.XK_Page_Up, c.XK_KP_Page_Up => return .page_up,
             c.XK_Up, c.XK_ISO_Left_Tab => return .up,
+            c.XK_Right, c.XK_KP_Right => return .next_mode,
+            c.XK_Left, c.XK_KP_Left => return .previous_mode,
+            // On the press: the opening hotkey's release comes after the Mode opens.
+            c.XK_Super_L, c.XK_Super_R => return if (shift) .previous_mode else .next_mode,
+            // The hotkey again, or still held: Super has already rotated. Letters
+            // still type, as Super may not be up yet when typing starts.
+            c.XK_space => if (state & c.Mod4Mask != 0) return .none,
             c.XK_BackSpace => {
+                if (query.items.len == 0) return .jump_mode;
                 if (ctrl) {
                     deleteWord(query);
                 } else {

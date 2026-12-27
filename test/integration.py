@@ -546,7 +546,8 @@ def test_redraw(d):
                               stdout=subprocess.PIPE).stdout
 
     r = random.Random(3)
-    names = [*"firewtoxn", "BackSpace", "Down", "Down", "Up", "Next", "Prior", "ctrl+u", "space", "ctrl+r"]
+    names = [*"firewtoxn", "BackSpace", "Down", "Down", "Up", "Next", "Prior", "ctrl+u", "space", "ctrl+r",
+             "Left", "Right", "super"]
     compared = 0
     for command in ("jump", "launch", "windows", "workspaces"):
         for _ in range(2 if Daemon.valgrind else 10):
@@ -562,6 +563,89 @@ def test_redraw(d):
                 compared += 1
             d.escape()
     check("something was compared", compared >= 24)
+
+
+def test_request_while_open(d):
+    d.open("workspaces")
+    d.type("8")
+    d.open("jump")
+    pause(0.3)
+    check("another Mode opens in place of the first", popup_open())
+    d.escape()
+
+
+def picture():
+    """The popup, as it is on screen."""
+    g = popup_geometry()
+    return subprocess.run(["import", "-window", "root", "-crop", f"{g['WIDTH']}x{g['HEIGHT']}+{g['X']}+{g['Y']}",
+                           "+repage", "rgb:-"], stdout=subprocess.PIPE).stdout
+
+
+def test_rotate(d):
+    """Rotating to a Mode must look just like opening it and typing the query."""
+    for name in ("fione", "fitwo"):
+        d.install(name)
+    d.stop()
+    d.start()
+    modes = ("jump", "workspaces", "windows", "launch")
+
+    def direct(command, query):
+        d.open(command)
+        if query:
+            d.type(*query)
+        pause(0.1)
+        got = picture()
+        d.escape()
+        return got
+
+    want = {(m, q): direct(m, q) for m in modes for q in ("", "f", "fi")}
+    check("the Modes and queries look different", len(set(want.values())) == len(want))
+
+    def shows(what, mode, query):
+        try:
+            wait_for(what, lambda: picture() == want[mode, query], 3 * session.slow)
+        except TimeoutError:
+            raise Failed(f"{what}: expected {mode} with the query {query!r}")
+
+    super_r = "134"  # by keycode, as xdotool presses Super_L too if given the name
+    for query in ("", "fi"):
+        for key, step in (("Right", 1), ("Left", -1), ("super", 1), (super_r, 1), ("shift+super", -1)):
+            d.open()
+            if query:
+                d.type(*query)
+            for i in range(1, 5):
+                d.type(key)
+                shows(f"{key} pressed {i} times", modes[i * step % 4], query)
+            d.escape()
+
+    d.open("windows")
+    d.type("Right")
+    shows("rotating from another Mode", "launch", "")
+    d.type("Left", "f", "i")
+    shows("typing after rotating", "windows", "fi")
+    d.type("BackSpace", "BackSpace")
+    shows("BackSpace that empties the query", "windows", "")
+    d.type("BackSpace")
+    shows("BackSpace with an empty query", "jump", "")
+    d.type("BackSpace")
+    shows("BackSpace in an empty Jump Mode", "jump", "")
+    d.type("f", "super+i")
+    shows("a letter typed before Super is up", "workspaces", "fi")
+    d.escape()
+
+    d.open()
+    d.type("f", "i", "super+space")
+    shows("the hotkey again", "workspaces", "fi")
+    d.type("ctrl+r")
+    shows("Ctrl+R after rotating", "workspaces", "fi")
+    d.open("jump")
+    shows("a request for Jump Mode after rotating", "jump", "")
+    d.type(*"fione")
+    d.type("Left")
+    count = len(workspaces()[0])
+    d.accept("shift+Return")
+    check("Shift+Enter in Launch Mode Launches", ran("fione"))
+    check("and creates no Workspace", len(workspaces()[0]) == count)
 
 
 def test_stop(d):

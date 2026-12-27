@@ -68,6 +68,8 @@ While a Mode is open, `Tab` / `↓` / `Ctrl+N` move the Selection down, and `Shi
 - When Workspace or Window Mode opens, the Selection is the 2nd entry, so `hotkey, Enter` flips to the most recent other entry.
 - Matching is fzf-style fuzzy subsequence matching with bonuses for word starts and consecutive characters. Exact prefix matches rank first.
 - The list is a snapshot taken when the Mode opens and doesn't update while it's open, except that `Ctrl+R` refreshes it, rereads the Applications and keeps the query. A chosen Window that has since closed is ignored quietly.
+- `→` or `Super` rotates to the next Mode, in the order Jump, Workspace, Window, Launch and back to Jump. `←` or `Shift+Super` rotates backwards. `Backspace` with an empty query goes back to Jump Mode. The query is kept, and otherwise the new Mode is as if it had just been opened.
+- `Super` rotates when pressed, not when released, so letting go of the opening hotkey does nothing. A space typed while `Super` is held is ignored, so pressing `Super+Space` again only rotates.
 - The Mode appears centred on the monitor of the active Window, falling back to the pointer's monitor.
 - It closes on `Esc`, on focus loss and after any action.
 
