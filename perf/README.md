@@ -15,31 +15,46 @@ The suite needs Python 3 and these packages: `xvfb xfwm4 xfconf xterm xdotool wm
   - It is worse by more than 20 µs (2 µs for micro-benchmarks).
   - It is worse in every round.
 
-  It reports daemon startup and memory, but they cannot fail the comparison.
+  It also reports daemon startup, the Application scan and memory, but they cannot fail the comparison.
 - Both binaries run in one X session. They alternate, pinned to their own cores. Idle-priority spinners stop those cores from clocking down. Without the spinners, identical binaries differed by over 10%.
 - Xvfb has no GPU or compositor, so the times cover xfjmp's own work plus X round-trips. They do not include the time until pixels reach a screen.
 - The session has 13 Workspaces, 40 Windows and 300 `.desktop` files.
 
-## Baseline
+## Results
 
-Tag `perf-baseline`, 2026-12-02, i7-6700K. Times are in µs. The micro-benchmarks and `key-*` are per keystroke.
+Measured on 2026-12-03 on an i7-6700K. Times are in µs. The `rank-*`, `narrow-*` and `key-*` times are per keystroke.
 
-| | median | p95 |
-| --- | ---: | ---: |
-| rank-workspaces (13) | 3.5 | 3.8 |
-| rank-windows (40) | 42.0 | 45.7 |
-| rank-apps (300, not yet used by xfjmp) | 519.9 | 536.0 |
-| open-jump | 4833 | 6695 |
-| open-windows | 4796 | 6584 |
-| open-workspaces | 4784 | 5729 |
-| key-jump | 288 | 525 |
-| key-windows | 283 | 581 |
-| key-workspaces | 224 | 464 |
-| client | 1715 | 2343 |
-| daemon startup to first frame | 27697 | 28346 |
-| RSS (KiB) | 8860 | |
+- Baseline is the tag `perf-baseline`, built as ReleaseSmall, which is how xfjmp shipped then. It has no Applications.
+- Current is `9d2f557`, built as ReleaseSafe. It launches Applications, and its `key-jump` covers them too.
+
+The two columns come from different runs of `compare.py` on the same evening, with a browser open. In the run that compared these two commits directly, the suite flagged nothing.
+
+| | baseline median | baseline p95 | current median | current p95 |
+| --- | ---: | ---: | ---: | ---: |
+| rank-workspaces (13) | 3.5 | 3.8 | 0.5 | 0.5 |
+| rank-windows (40) | 42.1 | 44.4 | 5.6 | 6.3 |
+| rank-apps (300) | 519.6 | 536.7 | 59.7 | 63.0 |
+| narrow-windows (40) | | | 2.9 | 3.1 |
+| narrow-apps (300) | | | 42.8 | 46.6 |
+| scan-apps (300), not gated | | | 2967 | 3239 |
+| open-jump | 4810 | 6027 | 4817 | 6045 |
+| open-windows | 4840 | 6652 | 4838 | 5864 |
+| open-workspaces | 4780 | 6594 | 4788 | 5694 |
+| open-launch | | | 695 | 924 |
+| key-jump | 294 | 477 | 124 | 456 |
+| key-windows | 295 | 483 | 53 | 322 |
+| key-workspaces | 233 | 384 | 51 | 235 |
+| key-launch | | | 127 | 493 |
+| client | 1747 | 2104 | 1805 | 2092 |
+| daemon startup to first frame, not gated | 25845 | 31247 | 30047 | 33263 |
+| RSS (KiB), not gated | 8812 | | 9474 | |
+
+- `rank-*` ranks the whole list for each key. `narrow-*` ranks only what matched the query so far, as a Mode does.
+- `scan-apps` is the time to read the `.desktop` files. This happens at startup, when they change and on `Ctrl+R`, and not while a Mode opens.
 
 ## Checks on the suite itself
+
+These were done when the baseline was recorded (`997cff4`), before Launch Mode.
 
 - With the same commit on both sides, every median was within 2% and the suite flagged nothing.
 - With head slowed on purpose by about 90 µs per key press, the suite flagged `key-jump`, `key-windows` and `key-workspaces`, and nothing else.
