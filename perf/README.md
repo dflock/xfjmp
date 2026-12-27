@@ -15,12 +15,13 @@ The suite needs Python 3 and these packages: `xvfb xfwm4 xfconf xterm xdotool wm
   - It is worse by more than 20 µs (2 µs for micro-benchmarks).
   - It is worse in every round.
 
-  It also reports daemon startup and the Application scan, but they cannot fail the comparison.
+  It also reports daemon startup, the Application scan and `first-mixed`, but they cannot fail the comparison.
 - It also fails if the daemon uses more memory in every round, by more than these limits:
   - `own-memory-kib`: 64 KiB. This is the memory that belongs to the daemon alone (`RssAnon`), such as its heap. It is the number to keep small. It varies by up to about 40 KiB between runs, so the limit is tight. In December 2026 it was about 2300 KiB.
   - `rss-kib`: 5%. This is everything resident, as `top` shows it. Most of it is libraries, fonts and locale data, whose pages are mostly shared with other programs. It varies by over 100 KiB, and system updates change it. The limit is there to catch costs such as a new library.
 
   If a change is worth more memory than that, say so in its commit message.
+- The `mixed` numbers are for Window Mode when every title has characters that the main font lacks. `first-mixed` is the first such opening, which loads the other fonts. `own-memory-mixed-kib` is the daemon's own memory with those fonts open, with the same limit as `own-memory-kib`. All the other end-to-end numbers use ASCII titles only.
 - Many small rises can each stay under the limits. To see their sum, compare with an older commit.
 - `compare.py` measures memory after a fixed amount of use. `zig build integration -- --only memory` checks that it doesn't keep growing.
 - Both binaries run in one X session. They alternate, pinned to their own cores. Idle-priority spinners stop those cores from clocking down. Without the spinners, identical binaries differed by over 10%. They must yield: on Linux 7.0, spinners that did not yield made `open-jump` take 450 ms instead of 5.

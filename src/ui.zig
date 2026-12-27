@@ -3,6 +3,7 @@
 
 const std = @import("std");
 const c = @import("c");
+const Fonts = @import("fonts.zig").Fonts;
 
 // ---- look and feel (compile-time, no config file in v1) ---------------
 
@@ -65,7 +66,9 @@ pub const Ui = struct {
     win: c.Window,
     visual: *c.Visual,
     colormap: c.Colormap,
+    /// The main font, which sets the height of a row.
     font: *c.XftFont,
+    fonts: Fonts,
     xic: c.XIC,
     fg: Color,
     dim: Color,
@@ -116,6 +119,7 @@ pub const Ui = struct {
             .visual = visual,
             .colormap = colormap,
             .font = font,
+            .fonts = .{ .dpy = dpy, .screen = screen, .name = font_name, .main = font },
             .xic = xic,
             .fg = undefined,
             .dim = undefined,
@@ -134,6 +138,10 @@ pub const Ui = struct {
         return ui;
     }
 
+    pub fn deinit(self: *Ui) void {
+        self.fonts.deinit();
+    }
+
     fn color(self: *Ui, name: [:0]const u8) Color {
         var col: Color = undefined;
         if (c.XftColorAllocName(self.dpy, self.visual, self.colormap, name, &col) == 0) {
@@ -146,6 +154,7 @@ pub const Ui = struct {
     /// Shows the popup centred horizontally on the given monitor, a quarter
     /// of the way down, and grabs the keyboard and pointer.
     pub fn show(self: *Ui, mon: Rect, time: c.Time, rows: usize) bool {
+        self.fonts.makeRoom();
         self.setRows(rows);
         self.width = @min(popup_width, mon.w - 2 * pad);
         const x = mon.x + @divTrunc(mon.w - self.width, 2);
@@ -341,10 +350,32 @@ pub const Ui = struct {
     }
 
     fn measure(self: *Ui, s: []const u8) c_int {
-        if (s.len == 0) return 0;
+        var w: c_int = 0;
+        var rest = s;
+        while (self.fonts.nextRun(&rest)) |run| w += self.measureRun(run);
+        return w;
+    }
+
+    fn measureRun(self: *Ui, run: Fonts.Run) c_int {
         var ext: c.XGlyphInfo = undefined;
-        c.XftTextExtentsUtf8(self.dpy, self.font, s.ptr, @intCast(s.len), &ext);
+        c.XftTextExtentsUtf8(self.dpy, run.font, run.text.ptr, @intCast(run.text.len), &ext);
         return ext.xOff;
+    }
+
+    fn drawRuns(self: *Ui, x: c_int, y: c_int, s: []const u8, col: *const Color) void {
+        var run_x = x;
+        var rest = s;
+        while (self.fonts.nextRun(&rest)) |run| {
+            // Other fonts can have taller glyphs, so keep those to their row.
+            const clip = run.font != self.font;
+            if (clip) {
+                const band: c.XRectangle = .{ .x = 0, .y = 0, .width = @intCast(self.width), .height = @intCast(self.row_h) };
+                _ = c.XftDrawSetClipRectangles(self.draw, 0, y - self.font.*.ascent - row_pad, &band, 1);
+            }
+            c.XftDrawStringUtf8(self.draw, col, run.font, run_x, y, run.text.ptr, @intCast(run.text.len));
+            if (clip) _ = c.XftDrawSetClip(self.draw, null);
+            if (rest.len > 0) run_x += self.measureRun(run);
+        }
     }
 
     /// Draws `s`, truncated with an ellipsis to fit `max_w`. Returns the width drawn.
@@ -363,9 +394,9 @@ pub const Ui = struct {
                 if (w + ell_w <= max_w) break;
             }
         }
-        if (len > 0) c.XftDrawStringUtf8(self.draw, col, self.font, x, y, s.ptr, @intCast(len));
+        self.drawRuns(x, y, s[0..len], col);
         if (ellipsis) {
-            c.XftDrawStringUtf8(self.draw, col, self.font, x + w, y, "…", "…".len);
+            self.drawRuns(x + w, y, "…", col);
             w += self.measure("…");
         }
         return w;

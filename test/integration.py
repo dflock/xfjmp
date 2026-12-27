@@ -8,6 +8,7 @@ leak is a failure. That needs a binary built with -Dstrip=false, and not in
 Debug, whose allocator hides what Valgrind looks for.
 """
 import argparse
+import contextlib
 import ctypes
 import os
 import random
@@ -572,6 +573,8 @@ def test_memory(d):
         d.install(f"Firefox Writer {i}")
     d.stop()
     d.start()
+    ids = window_ids()
+    titles = ["Fi \u2733 \u25d0 \u2713", "Fi \u65e5\u672c\u8a9e " * 20, f"Fi {without_font()}"]
 
     def use(times):
         for _ in range(times):
@@ -580,9 +583,10 @@ def test_memory(d):
                 d.type("f", "i", "Right", "ctrl+r", "BackSpace")
                 d.escape()
 
-    use(5)
-    before = d.memory()[0]
-    use(40)
+    with retitled(dict(zip(ids, titles))):
+        use(5)
+        before = d.memory()[0]
+        use(40)
     grown = d.memory()[0] - before
     print(f"      memory grew by {grown} KiB from {before}", flush=True)
     check(f"memory settles, but it grew by {grown} KiB", grown <= 32)
@@ -602,6 +606,164 @@ def picture():
     g = popup_geometry()
     return subprocess.run(["import", "-window", "root", "-crop", f"{g['WIDTH']}x{g['HEIGHT']}+{g['X']}+{g['Y']}",
                            "+repage", "rgb:-"], stdout=subprocess.PIPE).stdout
+
+
+def window_ids():
+    return [l.split()[0] for l in out("wmctrl", "-l").splitlines()]
+
+
+def title_of(window):
+    return next(l for l in out("wmctrl", "-l").splitlines() if l.startswith(window)).split(maxsplit=3)[3]
+
+
+@contextlib.contextmanager
+def retitled(titles):
+    """Gives Windows other titles for a while."""
+    before = {w: title_of(w) for w in titles}
+
+    def apply(to):
+        for w, title in to.items():
+            subprocess.check_call(["xdotool", "set_window", "--name", title, str(int(w, 16))])
+            wait_for("the title", lambda: title_of(w) == " ".join(title.split()) or title_of(w) == title)
+
+    apply(titles)
+    try:
+        yield
+    finally:
+        apply(before)
+
+
+def has_font(char):
+    return bool(out("fc-list", f":charset={ord(char):x}", "file"))
+
+
+def without_font(skip=0):
+    """A character that no installed font has, from those for private use."""
+    return [c for c in map(chr, range(0x10FF00, 0x10FFFE)) if not has_font(c)][skip]
+
+
+class Picture:
+    def __init__(self):
+        g = popup_geometry()
+        self.w, self.h = g["WIDTH"], g["HEIGHT"]
+        self.data = picture()
+        self.depth = len(self.data) // (self.w * self.h)
+
+    def pixel(self, x, y):
+        at = (y * self.w + x) * self.depth
+        return self.data[at:at + self.depth]
+
+    def line(self, y):
+        return self.data[y * self.w * self.depth:(y + 1) * self.w * self.depth]
+
+    def gaps(self, top, bottom):
+        """The blank stretches of 14 or more columns between those lines, from
+        where text starts."""
+        blank = self.pixel(9, top)
+        found, start = [], None
+        for x in range(13, self.w - 13):
+            if all(self.pixel(x, y) == blank for y in range(top, bottom)):
+                start = x if start is None else start
+            elif start is not None:
+                if x - start >= 14:
+                    found.append((start, x))
+                start = None
+        return found
+
+    def changed(self, other):
+        """The first and last lines that differ."""
+        lines = [y for y in range(self.h) if self.line(y) != other.line(y)]
+        return (lines[0], lines[-1]) if lines else None
+
+
+def test_fallback(d):
+    """Characters that the main font lacks come from other fonts."""
+    window = window_ids()[0]
+    main = out("fc-match", "-f", "%{file}", "sans-serif:size=12")
+
+    def needs_fallback(char):
+        return has_font(char) and main not in out("fc-list", f":charset={ord(char):x}", "file")
+
+    def shot(title, query="zq"):
+        with retitled({window: title}):
+            d.open("windows")
+            if query:
+                d.type(*query)
+            pause(0.1)
+            got = Picture()
+            d.escape()
+        return got
+
+    lacking, other = without_font(), without_font(1)
+    box = shot(f"zq {lacking} end")
+    check("a character no font has shows as a box", box.data != shot("zq  end").data)
+    check("the same box for all of them", box.data == shot(f"zq {other} end").data)
+
+    tried = [c for c in "\u2733\u65e5\U0001f98a\u05d0\u0915" if needs_fallback(c)]
+    for char in tried:
+        got = shot(f"zq {char} end")
+        check(f"U+{ord(char):x} isn't a box", got.data != box.data)
+        check("nor nothing", got.data != shot("zq  end").data)
+    if not tried:
+        print("      no fallback font to test with", flush=True)
+    # One that no font has would otherwise be a box.
+    invisible = [c for c in "\ufe0f\u2064\U000e0041\U000e01ef" if not has_font(c)]
+    for char in invisible[:1]:
+        check("an invisible character doesn't show", shot(f"zq a{char} end").data == shot("zq a end").data)
+
+    # The query line comes first. All the Windows fit below it.
+    plain = shot("zq", "")
+    row = (plain.h - 32) // (WINDOWS + 1)
+    top = 19 + row
+
+    for char in [c for c in "\ua9c5\u0f00\ufdfd\U00012031" if needs_fallback(c)]:
+        first, last = shot(f"zq {char}{char}", "").changed(plain)
+        check(f"U+{ord(char):x} stays in its row: lines {first} to {last}",
+              (first - top) // row == (last - top) // row)
+
+    # A long title is cut to two thirds of the row, 16 pixels before the rest.
+    limit = 13 + (720 - 26) * 2 // 3
+    for char in [c for c in "\u65e5\u2733\u05d0" if needs_fallback(c)]:
+        gaps = shot(f"zq {char * 10}{' ' * 8}end").gaps(top + 1, top + row - 1)
+        check(f"text after U+{ord(char):x} doesn't overlap it: gaps {gaps}", len(gaps) >= 2 and gaps[0][1] - gaps[0][0] >= 25)
+        gaps = shot("zq " + f"mixed {char}{char} " * 40).gaps(top + 1, top + row - 1)
+        check(f"U+{ord(char):x} in a long title: gaps {gaps}, limit {limit}",
+              gaps and limit - 40 <= gaps[0][0] <= limit + 1 and gaps[0][1] <= limit + 20)
+
+
+def test_fallback_limits(d):
+    """One opening of the popup can meet more scripts, or characters that no
+    font has, than the daemon allows for. The next must work as usual."""
+    window = window_ids()[0]
+    # One character for each font, as fontconfig would choose.
+    scripts = {}
+    for char in map(chr, (0x2733, 0x65E5, 0x0915, 0x0E01, 0x1200, 0x1780, 0x0B95, 0x0F40, 0x1000, 0x13A0, 0x1401,
+                          0x1820, 0xA000, 0xA9C5, 0x1B05, 0x12031, 0x1F98A)):
+        if has_font(char):
+            scripts.setdefault(out("fc-match", "-f", "%{file}", f"sans-serif:size=12:charset={ord(char):x}"), char)
+    scripts = list(scripts.values())
+    if len(scripts) <= 9:
+        print(f"      only {len(scripts)} fonts, too few to pass the limit", flush=True)
+    unknown = [c for c in map(chr, range(0x10FE00, 0x10FEC0)) if not has_font(c)]
+
+    def shot(text):
+        with retitled({window: "zq " + text}):
+            d.open("windows")
+            pause(0.1)
+            got = Picture().data
+            d.escape()
+        return got
+
+    def fresh():
+        d.stop()
+        d.start()
+
+    wanted = {c: shot(c) for c in scripts[-2:]}
+    for overload in ("".join(scripts), "".join(unknown)):
+        for char, want in wanted.items():
+            fresh()
+            shot(overload)
+            check(f"U+{ord(char):x} shows after {len(overload)} others", shot(char) == want)
 
 
 def test_rotate(d):

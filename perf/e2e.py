@@ -21,6 +21,10 @@ from session import keys, popup_open, wait_for
 
 WORKSPACES, WINDOWS, APPS = 13, 40, 300
 QUERY = "firefox"
+# Titles that the main font can't draw alone: symbols, as terminal programs
+# use, and other scripts. Some are long enough to be cut short.
+MIXED = ("\u2733 Firefox \u25d0 building", "Firefox \u65e5\u672c\u8a9e\u306e\u30a6\u30a3\u30f3\u30c9\u30a6",
+         "\U0001f98a Firefox \U0001f680 notes", "Firefox " + "\u4e2d\u6587 \u2713 mixed " * 12)
 WORDS = ("Text Terminal Image Viewer Firefox Web Browser Settings Manager Disk File Music Network Monitor Archive "
          "Video Player Office Writer Calculator").split()
 
@@ -52,7 +56,7 @@ class Daemon(session.Daemon):
     def start(self):
         self.record("startup-to-first-frame", super().start())
 
-    def open_and_type(self, command):
+    def open_and_type(self, command, label=None):
         before = len(self.lines())
         if not self.request(command):
             sys.exit("e2e: daemon is gone")
@@ -65,8 +69,8 @@ class Daemon(session.Daemon):
         got = [l.split() for l in self.lines()[before:]]
         if len(got) != 1 + len(QUERY) or got[0][0] != command or any(g[0] != "key" for g in got[1:]):
             sys.exit(f"e2e: unexpected trace: {got}")
-        self.record(f"open-{command}", int(got[0][1]))
-        self.record(f"key-{command}", *(int(g[1]) for g in got[1:]))
+        self.record(f"open-{label or command}", int(got[0][1]))
+        self.record(f"key-{label or command}", *(int(g[1]) for g in got[1:]))
 
     def rotate(self):
         """Times rotating to each Mode; records nothing if the binary can't."""
@@ -138,6 +142,20 @@ def measure(args, spawn):
         own, total = d.memory()
         d.record("own-memory-kib", own)
         d.record("rss-kib", total)
+
+    # Last, so that the fonts this needs don't count in the rest.
+    ids = [l.split()[0] for l in session.out("wmctrl", "-l").splitlines()]
+    for i, w in enumerate(ids):
+        subprocess.check_call(["xdotool", "set_window", "--name", f"{MIXED[i % len(MIXED)]} {i}", str(int(w, 16))])
+    time.sleep(0.3)
+    for d in daemons:
+        d.open_and_type("windows", "mixed")
+        # The first opening of all loads the fonts.
+        d.results["first-mixed"] = d.results.pop("open-mixed")
+        del d.results["key-mixed"]
+    alternate(args.iterations, lambda d: d.open_and_type("windows", "mixed"))
+    for d in daemons:
+        d.record("own-memory-mixed-kib", d.memory()[0])
     for side, d in enumerate(daemons):
         d.stop()
         for name, v in d.results.items():

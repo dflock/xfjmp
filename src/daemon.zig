@@ -233,6 +233,7 @@ pub const Daemon = struct {
 
     fn deinit(self: *Daemon) void {
         self.closeMode();
+        self.ui.deinit();
         self.forgetCreated();
         xwm.freeNames(self.gpa, self.names);
         self.ws_history.deinit();

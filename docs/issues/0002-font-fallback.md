@@ -1,6 +1,6 @@
 # Show characters that the main font lacks
 
-Status: open
+Status: done
 
 xfjmp draws everything with one font, `sans-serif`. A character that font lacks shows as an empty box. Window titles often have such characters: terminal programs use symbols like `✳` and `◐`, and web pages have any script or emoji.
 
@@ -40,17 +40,35 @@ Measured with the prototype on 2026-12-27, in a private session with 12 Windows.
 - `perf/e2e.py`, whose titles are all ASCII, showed no clear change in speed or memory.
 - Chinese and Japanese nearly double the daemon's own memory. Closing fallbacks along with the popup should give most of it back, but then the delay returns at each opening. Keep them open unless this proves to be a problem.
 
+The finished version, measured with `perf/compare.py` when every one of 40 Windows had such a title:
+
+| | Boxes, as before | Real characters |
+| --- | ---: | ---: |
+| first opening of Window Mode | 5.8 ms | 11.7 ms |
+| later openings | 5.8 ms | 6.4 ms |
+| key press | 93 µs | 101 µs |
+| the daemon's own memory | 2300 KiB | 4594 KiB |
+
+It flagged nothing for ASCII titles.
+
+## Limits
+
+- One opening of the popup opens at most 8 fallbacks, and remembers at most 64 characters that no font has. Past either limit, new characters show as boxes. The next opening starts afresh, so boxes don't stay for good.
+- A title with more than 64 different characters that no font has therefore costs a new search at every opening, about 70 ms. This should be very rare.
+- Invisible characters that the main font lacks, such as the one that asks for the emoji form of a symbol, are left out.
+- Versions of Xft before 2.3.5 can't draw colour fonts, so with those xfjmp doesn't use them.
+
 ## Done when
 
-- [ ] The behaviour above works.
-- [ ] `test/integration.py` covers a title that needs a fallback, one that mixes fonts and is cut short, and a character that no font has. These need a font that the test session is sure to have, or a way to skip.
-- [ ] The `memory` test includes such titles.
-- [ ] `perf/e2e.py` has some titles that need a fallback. At present it would not notice their cost.
-- [ ] `zig build valgrind` passes, and `perf/compare.py` flags nothing for ASCII titles.
-- [ ] `plan.md` mentions font fallback.
+- [x] The behaviour above works.
+- [x] `test/integration.py` covers a title that needs a fallback, one that mixes fonts and is cut short, and a character that no font has. These need a font that the test session is sure to have, or a way to skip.
+- [x] The `memory` test includes such titles.
+- [x] `perf/e2e.py` has some titles that need a fallback. At present it would not notice their cost.
+- [x] `zig build valgrind` passes, and `perf/compare.py` flags nothing for ASCII titles.
+- [x] `plan.md` mentions font fallback.
 
 ## Not included
 
-- Colour emoji. They are drawn in one colour.
+- Colour emoji. They are drawn in one colour if a font for that is installed, as fontconfig prefers those here.
 - Right-to-left text and joined letters: see [0004](0004-right-to-left-text.md).
 - Matching: see [0003](0003-ignore-case-and-accents.md).

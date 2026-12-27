@@ -70,6 +70,7 @@ While a Mode is open, `Tab` / `↓` / `Ctrl+N` move the Selection down, and `Shi
 - The list is a snapshot taken when the Mode opens and doesn't update while it's open, except that `Ctrl+R` refreshes it, rereads the Applications and keeps the query. A chosen Window that has since closed is ignored quietly.
 - `→` or `Super` rotates to the next Mode, in the order Jump, Workspace, Window, Launch and back to Jump. `←` or `Shift+Super` rotates backwards. `Backspace` with an empty query goes back to Jump Mode. The query is kept, and otherwise the new Mode is as if it had just been opened.
 - `Super` rotates when pressed, not when released, so letting go of the opening hotkey does nothing. A space typed while `Super` is held is ignored, so pressing `Super+Space` again only rotates.
+- Text is drawn in the system's `sans-serif` font. A character that font lacks is drawn in another installed font that has it, or as a box if none does. Rows keep their height whatever the font.
 - The Mode appears centred on the monitor of the active Window, falling back to the pointer's monitor.
 - It closes on `Esc`, on focus loss and after any action.
 
