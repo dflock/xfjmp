@@ -41,16 +41,8 @@ pub const WindowHistory = struct {
         self.ids.shrinkRetainingCapacity(write);
     }
 
-    /// Orders `windows` in place: Windows in history come first, most
-    /// recently focused first; the rest keep their relative order after them.
-    pub fn sort(self: *const WindowHistory, windows: []WindowId) void {
-        std.sort.insertion(WindowId, windows, self, struct {
-            fn lessThan(h: *const WindowHistory, a: WindowId, b: WindowId) bool {
-                return h.rankOf(a) < h.rankOf(b);
-            }
-        }.lessThan);
-    }
-
+    /// A Window's place in the history. Those not in it share the last place,
+    /// so a stable sort by this leaves them in order, after the rest.
     pub fn rankOf(self: *const WindowHistory, id: WindowId) usize {
         return std.mem.indexOfScalar(WindowId, self.ids.items, id) orelse self.ids.items.len;
     }
@@ -78,12 +70,13 @@ test "retain drops closed Windows" {
     try testing.expectEqualSlices(WindowId, &.{ 30, 10 }, h.ids.items);
 }
 
-test "sort puts focused Windows first, others keep stacking order" {
+test "rankOf puts focused Windows first, and ties the others" {
     var h: WindowHistory = .init(testing.allocator);
     defer h.deinit();
     try h.focus(3);
     try h.focus(1);
-    var windows = [_]WindowId{ 1, 2, 3, 4, 5 };
-    h.sort(&windows);
-    try testing.expectEqualSlices(WindowId, &.{ 1, 3, 2, 4, 5 }, &windows);
+    try testing.expectEqual(0, h.rankOf(1));
+    try testing.expectEqual(1, h.rankOf(3));
+    try testing.expectEqual(2, h.rankOf(4));
+    try testing.expectEqual(2, h.rankOf(5));
 }

@@ -43,14 +43,6 @@ fn isWordStart(field: []const u8, i: usize) bool {
     return false;
 }
 
-fn startsWithIgnoreCase(haystack: []const u8, needle: []const u8) bool {
-    if (needle.len > haystack.len) return false;
-    for (needle, haystack[0..needle.len]) |a, b| {
-        if (lower(a) != lower(b)) return false;
-    }
-    return true;
-}
-
 /// Scores one term against one field, or null if the term is not a
 /// case-insensitive subsequence of the field.
 pub fn scoreTerm(term: []const u8, field_full: []const u8) ?Score {
@@ -82,7 +74,7 @@ fn scoreField(term: []const u8, field_full: []const u8, comptime prefix: Prefix)
     const field = field_full[0..@min(field_full.len, max_field_len)];
     if (term.len > field.len) return null;
 
-    if (prefix != .plain and startsWithIgnoreCase(field_full, term)) {
+    if (prefix != .plain and std.ascii.startsWithIgnoreCase(field_full, term)) {
         // Shorter fields rank higher among prefix matches.
         const len_penalty: Score = @intCast(@min(field_full.len, 1000));
         return prefix_bonus + @as(Score, @intCast(term.len)) * match_score - len_penalty;
@@ -349,7 +341,7 @@ fn referenceScoreTerm(term: []const u8, field_full: []const u8) ?Score {
     const field = field_full[0..@min(field_full.len, max_field_len)];
     if (term.len > field.len) return null;
 
-    if (startsWithIgnoreCase(field_full, term)) {
+    if (std.ascii.startsWithIgnoreCase(field_full, term)) {
         // Shorter fields rank higher among prefix matches.
         const len_penalty: Score = @intCast(@min(field_full.len, 1000));
         return prefix_bonus + @as(Score, @intCast(term.len)) * match_score - len_penalty;

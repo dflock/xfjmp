@@ -3,18 +3,13 @@
 
 const std = @import("std");
 const c = @import("c");
+const sys = @import("sys.zig");
 
 pub const Command = enum { jump, windows, workspaces, launch, toggle };
 
-pub const Request = struct {
-    command: Command,
-
-    pub fn parse(line: []const u8) ?Request {
-        const trimmed = std.mem.trimEnd(u8, line, "\r\n");
-        const command = std.meta.stringToEnum(Command, trimmed) orelse return null;
-        return .{ .command = command };
-    }
-};
+fn parse(line: []const u8) ?Command {
+    return std.meta.stringToEnum(Command, std.mem.trimEnd(u8, line, "\r\n"));
+}
 
 pub const Path = struct {
     buf: [108]u8 = undefined,
@@ -28,8 +23,8 @@ pub const Path = struct {
 /// `$XDG_RUNTIME_DIR/xfjmp.sock`, or `/tmp/xfjmp-<uid>.sock` without it.
 pub fn socketPath() !Path {
     var p: Path = .{};
-    const s = if (c.getenv("XDG_RUNTIME_DIR")) |dir|
-        std.fmt.bufPrintSentinel(&p.buf, "{s}/xfjmp.sock", .{std.mem.span(dir)}, 0)
+    const s = if (sys.env("XDG_RUNTIME_DIR")) |dir|
+        std.fmt.bufPrintSentinel(&p.buf, "{s}/xfjmp.sock", .{dir}, 0)
     else
         std.fmt.bufPrintSentinel(&p.buf, "/tmp/xfjmp-{d}.sock", .{c.getuid()}, 0);
     p.len = (s catch return error.SocketPathTooLong).len;
@@ -84,19 +79,13 @@ pub fn listen(path: [:0]const u8) !ListenResult {
     return .{ .listening = fd };
 }
 
-pub fn send(fd: c_int, req: Request) !void {
+pub fn send(fd: c_int, command: Command) !void {
     var buf: [32]u8 = undefined;
-    const line = try std.fmt.bufPrint(&buf, "{t}\n", .{req.command});
-    var off: usize = 0;
-    while (off < line.len) {
-        const n = c.write(fd, line[off..].ptr, line.len - off);
-        if (n <= 0) return error.WriteFailed;
-        off += @intCast(n);
-    }
+    try sys.writeAll(fd, try std.fmt.bufPrint(&buf, "{t}\n", .{command}));
 }
 
 /// Reads one request line from an accepted connection into `buf`.
-pub fn receive(fd: c_int, buf: []u8) ?Request {
+pub fn receive(fd: c_int, buf: []u8) ?Command {
     var len: usize = 0;
     while (len < buf.len) {
         var pfd = c.struct_pollfd{ .fd = fd, .events = c.POLLIN, .revents = 0 };
@@ -106,11 +95,11 @@ pub fn receive(fd: c_int, buf: []u8) ?Request {
         len += @intCast(n);
         if (std.mem.indexOfScalar(u8, buf[0..len], '\n') != null) break;
     }
-    return Request.parse(buf[0..len]);
+    return parse(buf[0..len]);
 }
 
 test "parse requests" {
-    try std.testing.expectEqual(Command.windows, Request.parse("windows\n").?.command);
-    try std.testing.expectEqual(Command.toggle, Request.parse("toggle").?.command);
-    try std.testing.expect(Request.parse("bogus\n") == null);
+    try std.testing.expectEqual(Command.windows, parse("windows\n").?);
+    try std.testing.expectEqual(Command.toggle, parse("toggle").?);
+    try std.testing.expect(parse("bogus\n") == null);
 }

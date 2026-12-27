@@ -61,6 +61,10 @@ class Daemon(session.Daemon):
         super().start()
         self.escape()
 
+    def restart(self):
+        self.stop()
+        self.start()
+
     def alive(self):
         return self.proc.poll() is None
 
@@ -161,9 +165,50 @@ def switch_to(d, index):
     wait_for("the daemon to notice", lambda: open(name).read().startswith(f"{index}\t"))
 
 
+def window_ids():
+    return [l.split()[0] for l in out("wmctrl", "-l").splitlines()]
+
+
 def popup_geometry():
     text = out("xdotool", "search", "--onlyvisible", "--class", "^xfjmp$", "getwindowgeometry", "--shell")
     return {k: int(v) for k, v in (l.split("=") for l in text.split())}
+
+
+class Picture:
+    """The popup, as it is on screen."""
+
+    def __init__(self):
+        g = popup_geometry()
+        self.w, self.h = g["WIDTH"], g["HEIGHT"]
+        self.data = subprocess.run(["import", "-window", "root", "-crop", f"{self.w}x{self.h}+{g['X']}+{g['Y']}",
+                                    "+repage", "rgb:-"], stdout=subprocess.PIPE).stdout
+        self.depth = len(self.data) // (self.w * self.h)
+
+    def pixel(self, x, y):
+        at = (y * self.w + x) * self.depth
+        return self.data[at:at + self.depth]
+
+    def line(self, y):
+        return self.data[y * self.w * self.depth:(y + 1) * self.w * self.depth]
+
+    def gaps(self, top, bottom):
+        """The blank stretches of 14 or more columns between those lines, from
+        where text starts."""
+        blank = self.pixel(9, top)
+        found, start = [], None
+        for x in range(13, self.w - 13):
+            if all(self.pixel(x, y) == blank for y in range(top, bottom)):
+                start = x if start is None else start
+            elif start is not None:
+                if x - start >= 14:
+                    found.append((start, x))
+                start = None
+        return found
+
+    def changed(self, other):
+        """The first and last lines that differ."""
+        lines = [y for y in range(self.h) if self.line(y) != other.line(y)]
+        return (lines[0], lines[-1]) if lines else None
 
 
 class Root:
@@ -195,7 +240,7 @@ class Root:
 
 
 def test_previous_window(d):
-    ids = [l.split()[0] for l in out("wmctrl", "-l").splitlines()]
+    ids = window_ids()
     for i in ids[:2]:
         subprocess.check_call(["wmctrl", "-i", "-R", i])
         wait_for("the Window to activate", lambda: active_window() == str(int(i, 16)))
@@ -334,7 +379,7 @@ def test_create_workspace_ignored(d):
         d.accept("shift+Return")
         time.sleep(2.5)  # longer than the daemon waits
     d.spawn("xfwm4", "--compositor=off")
-    wait_for("xfwm4", lambda: len(out("wmctrl", "-l").splitlines()) == WINDOWS and out("wmctrl", "-m").startswith("Name: Xfwm4"))
+    wait_for("xfwm4", lambda: len(window_ids()) == WINDOWS and out("wmctrl", "-m").startswith("Name: Xfwm4"))
     # It has the number in xfconf, which may not be the one it had.
     subprocess.check_call(["wmctrl", "-n", str(count)])
     wait_for("the Workspaces", lambda: len(out("wmctrl", "-d").splitlines()) == count)
@@ -359,7 +404,7 @@ def test_mouse(d):
 
 def test_monitors(d):
     xrandr = lambda *a: subprocess.check_call(["xrandr", *a], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    ids = [l.split()[0] for l in out("wmctrl", "-l").splitlines()]
+    ids = window_ids()
     xrandr("--setmonitor", "left", "640/169x800/211+0+0", "screen")
     xrandr("--setmonitor", "right", "640/169x800/211+640+0", "none")
     try:
@@ -419,8 +464,7 @@ def test_launch(d):
     check("a failed launch does no harm", d.alive())
     children = out("ps", "--ppid", str(d.proc.pid), "-o", "pid,stat,comm", "--no-headers")
     check(f"no children left: {children}", not children)
-    d.stop()
-    d.start()
+    d.restart()
     d.open("launch")
     d.type(*"alpha")
     d.accept()
@@ -539,8 +583,7 @@ def test_redraw(d):
     """What's on screen must match a full redraw, after any keys."""
     for i in range(30):
         d.install(f"Firefox Writer {i}")
-    d.stop()
-    d.start()
+    d.restart()
 
     def grab():
         return subprocess.run(["import", "-window", "root", "-crop", "720x470+280+160", "+repage", "rgb:-"],
@@ -571,8 +614,7 @@ def test_memory(d):
     Valgrind doesn't: memory that is still in use, but never stops adding up."""
     for i in range(30):
         d.install(f"Firefox Writer {i}")
-    d.stop()
-    d.start()
+    d.restart()
     ids = window_ids()
     titles = ["Fi \u2733 \u25d0 \u2713", "Fi \u65e5\u672c\u8a9e " * 20, f"Fi {without_font()}"]
 
@@ -599,17 +641,6 @@ def test_request_while_open(d):
     pause(0.3)
     check("another Mode opens in place of the first", popup_open())
     d.escape()
-
-
-def picture():
-    """The popup, as it is on screen."""
-    g = popup_geometry()
-    return subprocess.run(["import", "-window", "root", "-crop", f"{g['WIDTH']}x{g['HEIGHT']}+{g['X']}+{g['Y']}",
-                           "+repage", "rgb:-"], stdout=subprocess.PIPE).stdout
-
-
-def window_ids():
-    return [l.split()[0] for l in out("wmctrl", "-l").splitlines()]
 
 
 def title_of(window):
@@ -640,40 +671,6 @@ def has_font(char):
 def without_font(skip=0):
     """A character that no installed font has, from those for private use."""
     return [c for c in map(chr, range(0x10FF00, 0x10FFFE)) if not has_font(c)][skip]
-
-
-class Picture:
-    def __init__(self):
-        g = popup_geometry()
-        self.w, self.h = g["WIDTH"], g["HEIGHT"]
-        self.data = picture()
-        self.depth = len(self.data) // (self.w * self.h)
-
-    def pixel(self, x, y):
-        at = (y * self.w + x) * self.depth
-        return self.data[at:at + self.depth]
-
-    def line(self, y):
-        return self.data[y * self.w * self.depth:(y + 1) * self.w * self.depth]
-
-    def gaps(self, top, bottom):
-        """The blank stretches of 14 or more columns between those lines, from
-        where text starts."""
-        blank = self.pixel(9, top)
-        found, start = [], None
-        for x in range(13, self.w - 13):
-            if all(self.pixel(x, y) == blank for y in range(top, bottom)):
-                start = x if start is None else start
-            elif start is not None:
-                if x - start >= 14:
-                    found.append((start, x))
-                start = None
-        return found
-
-    def changed(self, other):
-        """The first and last lines that differ."""
-        lines = [y for y in range(self.h) if self.line(y) != other.line(y)]
-        return (lines[0], lines[-1]) if lines else None
 
 
 def test_fallback(d):
@@ -754,14 +751,10 @@ def test_fallback_limits(d):
             d.escape()
         return got
 
-    def fresh():
-        d.stop()
-        d.start()
-
     wanted = {c: shot(c) for c in scripts[-2:]}
     for overload in ("".join(scripts), "".join(unknown)):
         for char, want in wanted.items():
-            fresh()
+            d.restart()
             shot(overload)
             check(f"U+{ord(char):x} shows after {len(overload)} others", shot(char) == want)
 
@@ -770,8 +763,7 @@ def test_rotate(d):
     """Rotating to a Mode must look just like opening it and typing the query."""
     for name in ("fione", "fitwo"):
         d.install(name)
-    d.stop()
-    d.start()
+    d.restart()
     modes = ("jump", "workspaces", "windows", "launch")
 
     def direct(command, query):
@@ -779,7 +771,7 @@ def test_rotate(d):
         if query:
             d.type(*query)
         pause(0.1)
-        got = picture()
+        got = Picture().data
         d.escape()
         return got
 
@@ -788,7 +780,7 @@ def test_rotate(d):
 
     def shows(what, mode, query):
         try:
-            wait_for(what, lambda: picture() == want[mode, query], 3 * session.slow)
+            wait_for(what, lambda: Picture().data == want[mode, query], 3 * session.slow)
         except TimeoutError:
             raise Failed(f"{what}: expected {mode} with the query {query!r}")
 
@@ -849,6 +841,20 @@ def test_stop(d):
         check("removes its socket", not os.path.exists(d.sock))
 
 
+def test_client_starts_daemon(d):
+    d.stop()
+    # Reading its output would hang if the daemon still had hold of that.
+    subprocess.run([d.binary], env=d.env, stdout=subprocess.PIPE, timeout=10, check=True)
+    wait_for("the popup", popup_open)
+    pids = [int(p) for p in out("pgrep", "-x", "xfjmp", "-u", str(os.getuid())).split() if on_this_display(p)]
+    check(f"one daemon, by the name of xfjmp: {pids}", len(pids) == 1)
+    check("in a session of its own", os.getsid(pids[0]) != os.getsid(0))
+    d.escape()
+    os.kill(pids[0], signal.SIGTERM)
+    wait_for("it to stop", lambda: not os.path.exists(d.sock))
+    d.start()
+
+
 def test_vanished_window(d):
     """A Window can close just as the daemon asks about it."""
     root = Root()
@@ -865,7 +871,7 @@ def test_vanished_window(d):
         p = subprocess.Popen(["xterm", "-e", "sleep", "0.3"], stderr=subprocess.DEVNULL)
         p.wait()
         root.close()
-    wait_for("the window list", lambda: len(out("wmctrl", "-l").splitlines()) == WINDOWS)
+    wait_for("the window list", lambda: len(window_ids()) == WINDOWS)
 
 
 def test_window_churn(d):

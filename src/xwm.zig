@@ -3,9 +3,11 @@
 
 const std = @import("std");
 const c = @import("c");
+const core = @import("core");
+const sys = @import("sys.zig");
 const Allocator = std.mem.Allocator;
 
-pub const WindowId = c.Window;
+const WindowId = core.WindowId;
 
 /// Marks a Window that is on every Workspace (`_NET_WM_DESKTOP`).
 pub const sticky: u32 = 0xFFFF_FFFF;
@@ -13,55 +15,37 @@ pub const sticky: u32 = 0xFFFF_FFFF;
 /// Far more than anyone has; a count beyond this is bogus.
 const max_workspaces = 1024;
 
+/// Each field has the name of the atom it holds.
 pub const Atoms = struct {
-    utf8_string: c.Atom,
-    net_current_desktop: c.Atom,
-    net_number_of_desktops: c.Atom,
-    net_desktop_names: c.Atom,
-    net_active_window: c.Atom,
-    net_client_list: c.Atom,
-    net_client_list_stacking: c.Atom,
-    net_supporting_wm_check: c.Atom,
-    net_wm_name: c.Atom,
-    net_wm_desktop: c.Atom,
-    net_wm_state: c.Atom,
-    net_wm_state_skip_taskbar: c.Atom,
-    net_wm_window_type: c.Atom,
-    net_wm_window_type_dock: c.Atom,
-    net_wm_window_type_desktop: c.Atom,
+    UTF8_STRING: c.Atom,
+    _NET_CURRENT_DESKTOP: c.Atom,
+    _NET_NUMBER_OF_DESKTOPS: c.Atom,
+    _NET_DESKTOP_NAMES: c.Atom,
+    _NET_ACTIVE_WINDOW: c.Atom,
+    _NET_CLIENT_LIST: c.Atom,
+    _NET_SUPPORTING_WM_CHECK: c.Atom,
+    _NET_WM_NAME: c.Atom,
+    _NET_WM_DESKTOP: c.Atom,
+    _NET_WM_STATE: c.Atom,
+    _NET_WM_STATE_SKIP_TASKBAR: c.Atom,
+    _NET_WM_WINDOW_TYPE: c.Atom,
+    _NET_WM_WINDOW_TYPE_DOCK: c.Atom,
+    _NET_WM_WINDOW_TYPE_DESKTOP: c.Atom,
 
     fn init(dpy: *c.Display) Atoms {
-        const intern = struct {
-            fn f(d: *c.Display, name: [:0]const u8) c.Atom {
-                return c.XInternAtom(d, name, c.False);
-            }
-        }.f;
-        return .{
-            .utf8_string = intern(dpy, "UTF8_STRING"),
-            .net_current_desktop = intern(dpy, "_NET_CURRENT_DESKTOP"),
-            .net_number_of_desktops = intern(dpy, "_NET_NUMBER_OF_DESKTOPS"),
-            .net_desktop_names = intern(dpy, "_NET_DESKTOP_NAMES"),
-            .net_active_window = intern(dpy, "_NET_ACTIVE_WINDOW"),
-            .net_client_list = intern(dpy, "_NET_CLIENT_LIST"),
-            .net_client_list_stacking = intern(dpy, "_NET_CLIENT_LIST_STACKING"),
-            .net_supporting_wm_check = intern(dpy, "_NET_SUPPORTING_WM_CHECK"),
-            .net_wm_name = intern(dpy, "_NET_WM_NAME"),
-            .net_wm_desktop = intern(dpy, "_NET_WM_DESKTOP"),
-            .net_wm_state = intern(dpy, "_NET_WM_STATE"),
-            .net_wm_state_skip_taskbar = intern(dpy, "_NET_WM_STATE_SKIP_TASKBAR"),
-            .net_wm_window_type = intern(dpy, "_NET_WM_WINDOW_TYPE"),
-            .net_wm_window_type_dock = intern(dpy, "_NET_WM_WINDOW_TYPE_DOCK"),
-            .net_wm_window_type_desktop = intern(dpy, "_NET_WM_WINDOW_TYPE_DESKTOP"),
-        };
+        var atoms: Atoms = undefined;
+        inline for (comptime std.meta.fieldNames(Atoms)) |name| {
+            @field(atoms, name) = c.XInternAtom(dpy, name ++ "", c.False);
+        }
+        return atoms;
     }
 };
 
 pub const Window = struct {
     id: WindowId,
-    /// Owned.
-    title: []u8,
-    /// The app, from the class part of WM_CLASS. Owned.
-    app: []u8,
+    title: []const u8,
+    /// The app, from the instance part of WM_CLASS.
+    app: []const u8,
     /// 0-based Workspace index, or `sticky`.
     workspace: u32,
 };
@@ -148,32 +132,32 @@ pub const Wm = struct {
     }
 
     pub fn currentWorkspace(self: *Wm) u32 {
-        return self.getCardinal(self.root, self.atoms.net_current_desktop) orelse 0;
+        return self.getCardinal(self.root, self.atoms._NET_CURRENT_DESKTOP) orelse 0;
     }
 
     pub fn workspaceCount(self: *Wm) u32 {
         // Any X client can set this, so don't allocate for whatever it says.
-        return @min(self.getCardinal(self.root, self.atoms.net_number_of_desktops) orelse 1, max_workspaces);
+        return @min(self.getCardinal(self.root, self.atoms._NET_NUMBER_OF_DESKTOPS) orelse 1, max_workspaces);
     }
 
     pub fn activeWindow(self: *Wm) WindowId {
-        const p = self.getProp(self.root, self.atoms.net_active_window, c.XA_WINDOW) orelse return 0;
+        const p = self.getProp(self.root, self.atoms._NET_ACTIVE_WINDOW, c.XA_WINDOW) orelse return 0;
         defer p.deinit();
         const l = p.longs();
-        return if (l.len > 0) l[0] else 0;
+        return if (l.len > 0) @truncate(l[0]) else 0;
     }
 
     /// Workspace names, one per Workspace. Missing names become
     /// "Workspace N" (1-based), matching xfwm4. Caller frees with `freeNames`.
-    pub fn workspaceNames(self: *Wm, gpa: Allocator) ![][]u8 {
+    pub fn workspaceNames(self: *Wm, gpa: Allocator) ![][]const u8 {
         const count = self.workspaceCount();
-        const names = try gpa.alloc([]u8, count);
+        const names = try gpa.alloc([]const u8, count);
         var filled: usize = 0;
         errdefer {
             for (names[0..filled]) |n| gpa.free(n);
             gpa.free(names);
         }
-        if (self.getProp(self.root, self.atoms.net_desktop_names, self.atoms.utf8_string)) |p| {
+        if (self.getProp(self.root, self.atoms._NET_DESKTOP_NAMES, self.atoms.UTF8_STRING)) |p| {
             defer p.deinit();
             var it = std.mem.splitScalar(u8, p.bytes(), 0);
             while (filled < count) {
@@ -189,71 +173,62 @@ pub const Wm = struct {
     }
 
     pub fn clientList(self: *Wm, gpa: Allocator) ![]WindowId {
-        const p = self.getProp(self.root, self.atoms.net_client_list, c.XA_WINDOW) orelse return gpa.alloc(WindowId, 0);
+        const p = self.getProp(self.root, self.atoms._NET_CLIENT_LIST, c.XA_WINDOW) orelse return gpa.alloc(WindowId, 0);
         defer p.deinit();
-        return gpa.dupe(WindowId, p.longs());
+        const ids = try gpa.alloc(WindowId, p.longs().len);
+        for (p.longs(), ids) |long, *id| id.* = @truncate(long);
+        return ids;
     }
 
-    /// Windows a user can switch to, in client-list order. Caller frees
-    /// with `freeWindows`.
-    pub fn windows(self: *Wm, gpa: Allocator, exclude: WindowId) ![]Window {
-        const ids = try self.clientList(gpa);
-        defer gpa.free(ids);
-
+    /// Windows a user can switch to, in client-list order.
+    pub fn windows(self: *Wm, arena: Allocator, exclude: c.Window) ![]Window {
         var list: std.ArrayList(Window) = .empty;
-        defer list.deinit(gpa);
-        errdefer for (list.items) |w| freeWindow(gpa, w);
-
-        for (ids) |id| {
+        for (try self.clientList(arena)) |id| {
             if (id == exclude or !self.isSwitchable(id)) continue;
-            const title = try self.windowTitle(gpa, id);
-            errdefer gpa.free(title);
-            const app = try self.windowApp(gpa, id);
-            errdefer gpa.free(app);
-            try list.append(gpa, .{
+            try list.append(arena, .{
                 .id = id,
-                .title = title,
-                .app = app,
-                .workspace = self.getCardinal(id, self.atoms.net_wm_desktop) orelse sticky,
+                .title = try self.windowTitle(arena, id),
+                .app = try self.windowApp(arena, id),
+                .workspace = self.getCardinal(id, self.atoms._NET_WM_DESKTOP) orelse sticky,
             });
         }
-        return list.toOwnedSlice(gpa);
+        return list.items;
     }
 
     fn isSwitchable(self: *Wm, id: WindowId) bool {
-        if (self.getProp(id, self.atoms.net_wm_window_type, c.XA_ATOM)) |p| {
+        if (self.getProp(id, self.atoms._NET_WM_WINDOW_TYPE, c.XA_ATOM)) |p| {
             defer p.deinit();
             for (p.longs()) |t| {
-                if (t == self.atoms.net_wm_window_type_dock or t == self.atoms.net_wm_window_type_desktop) return false;
+                if (t == self.atoms._NET_WM_WINDOW_TYPE_DOCK or t == self.atoms._NET_WM_WINDOW_TYPE_DESKTOP) return false;
             }
         }
-        if (self.getProp(id, self.atoms.net_wm_state, c.XA_ATOM)) |p| {
+        if (self.getProp(id, self.atoms._NET_WM_STATE, c.XA_ATOM)) |p| {
             defer p.deinit();
             for (p.longs()) |s| {
-                if (s == self.atoms.net_wm_state_skip_taskbar) return false;
+                if (s == self.atoms._NET_WM_STATE_SKIP_TASKBAR) return false;
             }
         }
         return true;
     }
 
-    fn windowTitle(self: *Wm, gpa: Allocator, id: WindowId) ![]u8 {
-        if (self.getProp(id, self.atoms.net_wm_name, self.atoms.utf8_string)) |p| {
+    fn windowTitle(self: *Wm, arena: Allocator, id: WindowId) ![]const u8 {
+        if (self.getProp(id, self.atoms._NET_WM_NAME, self.atoms.UTF8_STRING)) |p| {
             defer p.deinit();
-            if (p.bytes().len > 0) return gpa.dupe(u8, p.bytes());
+            if (p.bytes().len > 0) return arena.dupe(u8, p.bytes());
         }
         if (self.getProp(id, c.XA_WM_NAME, c.AnyPropertyType)) |p| {
             defer p.deinit();
-            return gpa.dupe(u8, p.bytes());
+            return arena.dupe(u8, p.bytes());
         }
-        return gpa.dupe(u8, "");
+        return "";
     }
 
-    fn windowApp(self: *Wm, gpa: Allocator, id: WindowId) ![]u8 {
-        const p = self.getProp(id, c.XA_WM_CLASS, c.XA_STRING) orelse return gpa.dupe(u8, "");
+    fn windowApp(self: *Wm, arena: Allocator, id: WindowId) ![]const u8 {
+        const p = self.getProp(id, c.XA_WM_CLASS, c.XA_STRING) orelse return "";
         defer p.deinit();
         // WM_CLASS is "instance\0Class\0"; use the instance, which is lower-case.
         var it = std.mem.splitScalar(u8, p.bytes(), 0);
-        return gpa.dupe(u8, it.next() orelse "");
+        return arena.dupe(u8, it.next() orelse "");
     }
 
     pub fn windowExists(self: *Wm, gpa: Allocator, id: WindowId) bool {
@@ -275,7 +250,7 @@ pub const Wm = struct {
     }
 
     pub fn switchWorkspace(self: *Wm, index: u32, time: c.Time) void {
-        self.sendRootMessage(self.root, self.atoms.net_current_desktop, .{ index, @intCast(time), 0, 0, 0 });
+        self.sendRootMessage(self.root, self.atoms._NET_CURRENT_DESKTOP, .{ index, @intCast(time), 0, 0, 0 });
         _ = c.XFlush(self.dpy);
     }
 
@@ -283,17 +258,17 @@ pub const Wm = struct {
     /// source indication 2 tells the window manager this is a pager-like
     /// request from the user, so focus-stealing prevention doesn't block it.
     pub fn activateWindow(self: *Wm, id: WindowId, time: c.Time) void {
-        self.sendRootMessage(id, self.atoms.net_active_window, .{ 2, @intCast(time), 0, 0, 0 });
+        self.sendRootMessage(id, self.atoms._NET_ACTIVE_WINDOW, .{ 2, @intCast(time), 0, 0, 0 });
         _ = c.XFlush(self.dpy);
     }
 
     /// Whether xfwm4 is the window manager. Asked each time, as it can change.
     fn isXfwm4(self: *Wm) bool {
-        const check = self.getProp(self.root, self.atoms.net_supporting_wm_check, c.XA_WINDOW) orelse return false;
+        const check = self.getProp(self.root, self.atoms._NET_SUPPORTING_WM_CHECK, c.XA_WINDOW) orelse return false;
         defer check.deinit();
         const ids = check.longs();
         if (ids.len == 0) return false;
-        const name = self.getProp(ids[0], self.atoms.net_wm_name, self.atoms.utf8_string) orelse return false;
+        const name = self.getProp(ids[0], self.atoms._NET_WM_NAME, self.atoms.UTF8_STRING) orelse return false;
         defer name.deinit();
         return std.mem.eql(u8, name.bytes(), "Xfwm4");
     }
@@ -308,10 +283,10 @@ pub const Wm = struct {
             // The store xfwm4 keeps Workspace count and names in.
             var buf: [16]u8 = undefined;
             const arg = try std.fmt.bufPrint(&buf, "{d}", .{count});
-            try run(gpa, &.{ "xfconf-query", "-c", "xfwm4", "-p", "/general/workspace_count", "-s", arg });
+            try sys.run(gpa, &.{ "xfconf-query", "-c", "xfwm4", "-p", "/general/workspace_count", "-s", arg });
             return .xfconf;
         }
-        self.sendRootMessage(self.root, self.atoms.net_number_of_desktops, .{ count, 0, 0, 0, 0 });
+        self.sendRootMessage(self.root, self.atoms._NET_NUMBER_OF_DESKTOPS, .{ count, 0, 0, 0, 0 });
         _ = c.XFlush(self.dpy);
         return .ewmh;
     }
@@ -328,7 +303,7 @@ pub const Wm = struct {
                 for (0..count) |i| {
                     try argv.appendSlice(gpa, &.{ "-s", if (i == index) name else names[i] });
                 }
-                try run(gpa, argv.items);
+                try sys.run(gpa, argv.items);
             },
             .ewmh => {
                 var value: std.ArrayList(u8) = .empty;
@@ -337,50 +312,14 @@ pub const Wm = struct {
                     try value.appendSlice(gpa, if (i == index) name else names[i]);
                     try value.append(gpa, 0);
                 }
-                _ = c.XChangeProperty(self.dpy, self.root, self.atoms.net_desktop_names, self.atoms.utf8_string, 8, c.PropModeReplace, value.items.ptr, @intCast(value.items.len));
+                _ = c.XChangeProperty(self.dpy, self.root, self.atoms._NET_DESKTOP_NAMES, self.atoms.UTF8_STRING, 8, c.PropModeReplace, value.items.ptr, @intCast(value.items.len));
                 _ = c.XFlush(self.dpy);
             },
         }
     }
 };
 
-pub fn freeNames(gpa: Allocator, names: [][]u8) void {
+pub fn freeNames(gpa: Allocator, names: []const []const u8) void {
     for (names) |n| gpa.free(n);
     gpa.free(names);
-}
-
-pub fn freeWindows(gpa: Allocator, list: []Window) void {
-    for (list) |w| freeWindow(gpa, w);
-    gpa.free(list);
-}
-
-fn freeWindow(gpa: Allocator, w: Window) void {
-    gpa.free(w.title);
-    gpa.free(w.app);
-}
-
-/// Runs a command and waits for it to succeed, with stdio detached.
-fn run(gpa: Allocator, argv: []const []const u8) !void {
-    var arena_state = std.heap.ArenaAllocator.init(gpa);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    const cargv = try arena.allocSentinel(?[*:0]const u8, argv.len, null);
-    for (argv, 0..) |a, i| cargv[i] = try arena.dupeSentinel(u8, a, 0);
-
-    const pid = c.fork();
-    if (pid < 0) return error.ForkFailed;
-    if (pid == 0) {
-        const devnull = c.open("/dev/null", c.O_RDWR);
-        if (devnull >= 0) {
-            _ = c.dup2(devnull, 0);
-            _ = c.dup2(devnull, 1);
-        }
-        _ = c.execvp(cargv[0].?, @ptrCast(cargv.ptr));
-        c._exit(127);
-    }
-    var status: c_int = 0;
-    while (c.waitpid(pid, &status, 0) < 0) {
-        if (c.__errno_location().* != c.EINTR) return error.WaitFailed;
-    }
-    if (status != 0) return error.CommandFailed;
 }

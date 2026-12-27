@@ -58,11 +58,23 @@ pub const WorkspaceHistory = struct {
         return self.entries.items[1].index;
     }
 
-    /// Indices in most-recent-first order.
-    pub fn indices(self: *const WorkspaceHistory, out: []u32) []u32 {
-        const n = @min(out.len, self.entries.items.len);
-        for (self.entries.items[0..n], out[0..n]) |e, *o| o.* = e.index;
-        return out[0..n];
+    /// The positions of all `count` Workspaces: visited ones first, most
+    /// recent first, then the rest in their own order.
+    pub fn order(self: *const WorkspaceHistory, gpa: Allocator, count: usize) Allocator.Error![]u32 {
+        const out = try gpa.alloc(u32, count);
+        var n: usize = 0;
+        for (self.entries.items) |e| {
+            if (e.index >= count) continue;
+            out[n] = e.index;
+            n += 1;
+        }
+        for (0..count) |i| {
+            const index: u32 = @intCast(i);
+            if (self.find(index) != null) continue;
+            out[n] = index;
+            n += 1;
+        }
+        return out;
     }
 
     /// Re-resolves every entry against a new list of Workspace names, after
@@ -157,8 +169,8 @@ fn resolve(e: Entry, names: []const []const u8) ?u32 {
 const testing = std.testing;
 
 fn expectIndices(h: *const WorkspaceHistory, expected: []const u32) !void {
-    var buf: [32]u32 = undefined;
-    try testing.expectEqualSlices(u32, expected, h.indices(&buf));
+    try testing.expectEqual(expected.len, h.entries.items.len);
+    for (expected, h.entries.items) |index, e| try testing.expectEqual(index, e.index);
 }
 
 const names_abcd = [_][]const u8{ "Email", "Books", "Music", "Code" };
@@ -181,6 +193,17 @@ test "previous is the second entry" {
     try testing.expectEqual(@as(?u32, null), h.previous());
     try h.visit(1, &names_abcd);
     try testing.expectEqual(@as(?u32, 3), h.previous());
+}
+
+test "order lists visited Workspaces first, then the rest" {
+    var h: WorkspaceHistory = .init(testing.allocator);
+    defer h.deinit();
+    try h.visit(9, &names_abcd); // beyond the last
+    try h.visit(1, &names_abcd);
+    try h.visit(3, &names_abcd);
+    const got = try h.order(testing.allocator, names_abcd.len);
+    defer testing.allocator.free(got);
+    try testing.expectEqualSlices(u32, &.{ 3, 1, 0, 2 }, got);
 }
 
 test "a Workspace Swap moves history entries with their Workspaces" {
@@ -285,6 +308,7 @@ test "running out of memory leaves a history that can be used and freed" {
             // The first two go and later ones are renamed, so copying a name
             // fails with freed entries behind it.
             try h.namesChanged(&.{ "One", "Two", "Three" });
+            gpa.free(try h.order(gpa, 5));
         }
     };
     try testing.checkAllAllocationFailures(testing.allocator, S.exercise, .{});

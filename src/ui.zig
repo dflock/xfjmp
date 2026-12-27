@@ -4,6 +4,7 @@
 const std = @import("std");
 const c = @import("c");
 const Fonts = @import("fonts.zig").Fonts;
+const sys = @import("sys.zig");
 
 // ---- look and feel (compile-time, no config file in v1) ---------------
 
@@ -66,8 +67,6 @@ pub const Ui = struct {
     win: c.Window,
     visual: *c.Visual,
     colormap: c.Colormap,
-    /// The main font, which sets the height of a row.
-    font: *c.XftFont,
     fonts: Fonts,
     xic: c.XIC,
     fg: Color,
@@ -95,7 +94,7 @@ pub const Ui = struct {
         const root = c.XRootWindow(dpy, screen);
         const visual = c.XDefaultVisual(dpy, screen);
         const colormap = c.XDefaultColormap(dpy, screen);
-        const font = c.XftFontOpenName(dpy, screen, font_name) orelse return error.FontNotFound;
+        const fonts: Fonts = try .init(dpy, screen, font_name);
 
         var attrs: c.XSetWindowAttributes = std.mem.zeroes(c.XSetWindowAttributes);
         attrs.override_redirect = c.True;
@@ -118,8 +117,7 @@ pub const Ui = struct {
             .win = win,
             .visual = visual,
             .colormap = colormap,
-            .font = font,
-            .fonts = .{ .dpy = dpy, .screen = screen, .name = font_name, .main = font },
+            .fonts = fonts,
             .xic = xic,
             .fg = undefined,
             .dim = undefined,
@@ -127,7 +125,7 @@ pub const Ui = struct {
             .sel_bg = undefined,
             .border_c = undefined,
             .prompt_c = undefined,
-            .row_h = font.*.ascent + font.*.descent + 2 * row_pad,
+            .row_h = fonts.main.*.ascent + fonts.main.*.descent + 2 * row_pad,
         };
         ui.fg = ui.color(color_fg);
         ui.dim = ui.color(color_dim);
@@ -175,7 +173,7 @@ pub const Ui = struct {
                 grabbed = true;
                 break;
             }
-            sleepMs(1);
+            sys.sleepMs(1);
         }
         if (!grabbed) {
             self.hide();
@@ -248,12 +246,11 @@ pub const Ui = struct {
         }
 
         // Query line.
-        const ascent = self.font.*.ascent;
         var x: c_int = pad + border;
-        const text_y = pad + border + row_pad + ascent;
-        x += self.text(x, text_y, 1000, prompt, &self.prompt_c) + 8;
-        x += self.text(x, text_y, self.width - x - pad, query, &self.fg);
-        self.fill(&self.fg, x + 1, text_y - ascent, 2, ascent + self.font.*.descent);
+        const query_y = pad + border;
+        x += self.text(x, query_y, 1000, prompt, &self.prompt_c) + 8;
+        x += self.text(x, query_y, self.width - x - pad, query, &self.fg);
+        self.fill(&self.fg, x + 1, query_y + row_pad, 2, self.row_h - 2 * row_pad);
 
         // A heading that ends the list stays in view below the rest.
         const pinned: usize = if (shown.len > 0 and rows[shown[shown.len - 1]].heading) 1 else 0;
@@ -292,7 +289,7 @@ pub const Ui = struct {
             self.fill(&self.bg, border, y, inner_w, @min(self.row_h, self.height - border - y));
             switch (now.content) {
                 .nothing => {},
-                .no_matches => _ = self.text(pad + border, y + row_pad + ascent, self.width, "No matches", &self.dim),
+                .no_matches => _ = self.text(pad + border, y, self.width, "No matches", &self.dim),
                 .row => |idx| self.drawRow(rows[idx], y, now.selected),
             }
         }
@@ -314,11 +311,10 @@ pub const Ui = struct {
 
     fn drawRow(self: *Ui, row: Row, y: c_int, selected: bool) void {
         if (selected) self.fill(&self.sel_bg, border + pad / 2, y, self.width - 2 * border - pad, self.row_h);
-        const ty = y + row_pad + self.font.*.ascent;
         if (row.heading) {
-            var w = self.text(pad + border, ty, self.width, row.primary, &self.dim);
+            var w = self.text(pad + border, y, self.width, row.primary, &self.dim);
             if (row.secondary.len > 0) {
-                w += 16 + self.text(pad + border + w + 16, ty, self.width, row.secondary, &self.dim);
+                w += 16 + self.text(pad + border + w + 16, y, self.width, row.secondary, &self.dim);
             }
             const line_x = pad + border + w + 10;
             self.fill(&self.border_c, line_x, y + @divTrunc(self.row_h, 2), self.width - border - pad - line_x, 1);
@@ -326,10 +322,10 @@ pub const Ui = struct {
         }
         const avail = self.width - 2 * (pad + border);
         const primary_max = if (row.secondary.len > 0) @divTrunc(avail * 2, 3) else avail;
-        const used = self.text(pad + border, ty, primary_max, row.primary, &self.fg);
+        const used = self.text(pad + border, y, primary_max, row.primary, &self.fg);
         if (row.secondary.len > 0) {
             const sx = pad + border + used + 16;
-            _ = self.text(sx, ty, pad + border + avail - sx, row.secondary, &self.dim);
+            _ = self.text(sx, y, pad + border + avail - sx, row.secondary, &self.dim);
         }
     }
 
@@ -362,23 +358,26 @@ pub const Ui = struct {
         return ext.xOff;
     }
 
+    /// Draws `s` in the row whose top is at `y`.
     fn drawRuns(self: *Ui, x: c_int, y: c_int, s: []const u8, col: *const Color) void {
+        const baseline = y + row_pad + self.fonts.main.*.ascent;
         var run_x = x;
         var rest = s;
         while (self.fonts.nextRun(&rest)) |run| {
             // Other fonts can have taller glyphs, so keep those to their row.
-            const clip = run.font != self.font;
+            const clip = run.font != self.fonts.main;
             if (clip) {
                 const band: c.XRectangle = .{ .x = 0, .y = 0, .width = @intCast(self.width), .height = @intCast(self.row_h) };
-                _ = c.XftDrawSetClipRectangles(self.draw, 0, y - self.font.*.ascent - row_pad, &band, 1);
+                _ = c.XftDrawSetClipRectangles(self.draw, 0, y, &band, 1);
             }
-            c.XftDrawStringUtf8(self.draw, col, run.font, run_x, y, run.text.ptr, @intCast(run.text.len));
+            c.XftDrawStringUtf8(self.draw, col, run.font, run_x, baseline, run.text.ptr, @intCast(run.text.len));
             if (clip) _ = c.XftDrawSetClip(self.draw, null);
             if (rest.len > 0) run_x += self.measureRun(run);
         }
     }
 
-    /// Draws `s`, truncated with an ellipsis to fit `max_w`. Returns the width drawn.
+    /// Draws `s` in the row whose top is at `y`, truncated with an ellipsis to
+    /// fit `max_w`. Returns the width drawn.
     fn text(self: *Ui, x: c_int, y: c_int, max_w: c_int, s: []const u8, col: *const Color) c_int {
         if (max_w <= 0 or s.len == 0) return 0;
         var w = self.measure(s);
@@ -484,11 +483,6 @@ fn deleteWord(q: *std.ArrayList(u8)) void {
 }
 
 pub const Rect = struct { x: c_int, y: c_int, w: c_int, h: c_int };
-
-fn sleepMs(ms: c_long) void {
-    var ts = c.struct_timespec{ .tv_sec = 0, .tv_nsec = ms * std.time.ns_per_ms };
-    _ = c.nanosleep(&ts, null);
-}
 
 /// The monitor containing the active Window's centre, else the pointer.
 pub fn chooseMonitor(dpy: *c.Display, root: c.Window, active: c.Window) Rect {

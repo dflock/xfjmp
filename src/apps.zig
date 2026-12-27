@@ -3,6 +3,7 @@
 const std = @import("std");
 const c = @import("c");
 const core = @import("core");
+const sys = @import("sys.zig");
 const Watcher = @import("watch.zig").Watcher;
 const Allocator = std.mem.Allocator;
 const desktop_entry = core.desktop_entry;
@@ -31,9 +32,9 @@ pub const Apps = struct {
         var scratch: std.heap.ArenaAllocator = .init(gpa);
         defer scratch.deinit();
         return scanDirs(gpa, try dataDirs(scratch.allocator()), .{
-            .desktops = env("XDG_CURRENT_DESKTOP") orelse "",
-            .locale = .parse(env("LC_ALL") orelse env("LC_MESSAGES") orelse env("LANG") orelse ""),
-        }, env("PATH") orelse "", watcher);
+            .desktops = sys.env("XDG_CURRENT_DESKTOP") orelse "",
+            .locale = .parse(sys.env("LC_ALL") orelse sys.env("LC_MESSAGES") orelse sys.env("LANG") orelse ""),
+        }, sys.env("PATH") orelse "", watcher);
     }
 
     /// Reads `<dir>/applications` for each of `dirs`; where two hold the
@@ -74,24 +75,11 @@ pub const Apps = struct {
 
 /// Starts an Application, detached from the daemon.
 pub fn launch(path: [:0]const u8) !void {
-    const pid = c.fork();
-    if (pid < 0) return error.ForkFailed;
-    if (pid > 0) {
-        var status: c_int = 0;
-        _ = c.waitpid(pid, &status, 0);
-        return;
-    }
-    // Child: fork again so the Application isn't the daemon's to reap.
-    _ = c.setsid();
-    if (c.fork() != 0) c._exit(0);
+    if (try sys.forkDetached() == .parent) return;
     // An ignored signal would stay ignored in the Application.
     _ = c.signal(c.SIGPIPE, null);
-    const devnull = c.open("/dev/null", c.O_RDONLY);
-    if (devnull > 0) {
-        _ = c.dup2(devnull, 0);
-        _ = c.close(devnull);
-    }
-    if (c.getenv("HOME")) |home| _ = c.chdir(home);
+    sys.detachFds(&.{0});
+    if (sys.env("HOME")) |home| _ = c.chdir(home);
     // `gio` handles Exec quoting and field codes, Terminal, Path and D-Bus.
     const argv = [_:null]?[*:0]const u8{ "gio", "launch", path };
     _ = c.execvp("gio", @ptrCast(&argv));
@@ -196,12 +184,12 @@ fn isExecutable(scratch: Allocator, parts: []const []const u8) bool {
 /// `$XDG_DATA_HOME` then `$XDG_DATA_DIRS`, without repeats.
 fn dataDirs(arena: Allocator) ![]const []const u8 {
     var dirs: std.ArrayList([]const u8) = .empty;
-    if (env("XDG_DATA_HOME")) |d| {
+    if (sys.env("XDG_DATA_HOME")) |d| {
         try addDir(arena, &dirs, d);
-    } else if (env("HOME")) |home| {
+    } else if (sys.env("HOME")) |home| {
         try addDir(arena, &dirs, try std.fmt.allocPrint(arena, "{s}/.local/share", .{home}));
     }
-    var it = std.mem.tokenizeScalar(u8, env("XDG_DATA_DIRS") orelse "/usr/local/share:/usr/share", ':');
+    var it = std.mem.tokenizeScalar(u8, sys.env("XDG_DATA_DIRS") orelse "/usr/local/share:/usr/share", ':');
     while (it.next()) |d| try addDir(arena, &dirs, d);
     return dirs.items;
 }
@@ -213,12 +201,6 @@ fn addDir(arena: Allocator, dirs: *std.ArrayList([]const u8), dir: []const u8) !
         if (std.mem.eql(u8, d, trimmed)) return;
     }
     try dirs.append(arena, trimmed);
-}
-
-/// An environment variable, or null if it's unset or empty.
-fn env(name: [:0]const u8) ?[]const u8 {
-    const value = std.mem.span(c.getenv(name) orelse return null);
-    return if (value.len > 0) value else null;
 }
 
 // ---- Tests -----------------------------------------------------------------

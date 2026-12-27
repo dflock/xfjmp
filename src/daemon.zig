@@ -11,36 +11,14 @@ const Watcher = @import("watch.zig").Watcher;
 const trace = @import("trace.zig");
 const apps_mod = @import("apps.zig");
 const Apps = apps_mod.Apps;
+const mode_mod = @import("mode.zig");
+const AppRows = mode_mod.AppRows;
+const Mode = mode_mod.Mode;
+const sys = @import("sys.zig");
 const StateFile = @import("state_file.zig").StateFile;
 const Allocator = std.mem.Allocator;
 
 const log = std.log.scoped(.xfjmp);
-
-/// Rotating goes through them in the order of `next`.
-const ModeKind = enum {
-    jump,
-    workspaces,
-    windows,
-    launch,
-
-    fn next(self: ModeKind) ModeKind {
-        return switch (self) {
-            .jump => .workspaces,
-            .workspaces => .windows,
-            .windows => .launch,
-            .launch => .jump,
-        };
-    }
-
-    fn previous(self: ModeKind) ModeKind {
-        return switch (self) {
-            .jump => .launch,
-            .workspaces => .jump,
-            .windows => .workspaces,
-            .launch => .windows,
-        };
-    }
-};
 
 /// SIGTERM and SIGINT write to this pipe so the loop can exit and remove the
 /// socket. A flag alone could be set just before poll() and go unseen.
@@ -52,92 +30,16 @@ fn requestStop(_: c_int) callconv(.c) void {
     c.__errno_location().* = saved;
 }
 
-/// What a row stands for.
-const Target = union(enum) {
-    heading,
-    workspace: u32,
-    window: xwm.Window,
-    /// Its strings belong to the daemon's `apps`.
-    app: apps_mod.App,
-};
-
-/// A run of rows ranked together, optionally under a heading row.
-const Section = struct {
-    heading: ?usize,
-    start: usize,
-    len: usize,
-    /// With an empty query, show at most this many entries.
-    empty_query_limit: ?usize = null,
-    ranker: core.match.Narrowing = .{},
-};
-
 /// Changes to the Applications come in bursts, as packages are installed.
 const rescan_delay_ms = 500;
-
-/// Every Application's row, in Application History order. Kept ready made,
-/// so that opening a Mode only has to copy it.
-const AppRows = struct {
-    arena: std.heap.ArenaAllocator,
-    rows: []const ui_mod.Row = &.{},
-    targets: []const Target = &.{},
-    fields: []const []const []const u8 = &.{},
-
-    fn build(gpa: Allocator, apps: []const apps_mod.App, history: *const core.AppHistory) !AppRows {
-        var arena_state: std.heap.ArenaAllocator = .init(gpa);
-        errdefer arena_state.deinit();
-        const arena = arena_state.allocator();
-        const ids = try arena.alloc([]const u8, apps.len);
-        for (apps, ids) |app, *id| id.* = app.id;
-        const order = try history.order(arena, ids);
-
-        const rows = try arena.alloc(ui_mod.Row, apps.len);
-        const targets = try arena.alloc(Target, apps.len);
-        const fields = try arena.alloc([]const []const u8, apps.len);
-        for (order, rows, targets, fields) |i, *row, *target, *f| {
-            const app = apps[i];
-            row.* = .{
-                .primary = app.name,
-                .secondary = if (app.generic_name.len > 0) app.generic_name else app.id,
-            };
-            target.* = .{ .app = app };
-            f.* = try arena.dupe([]const u8, &.{ app.name, app.generic_name, app.keywords });
-        }
-        return .{ .arena = arena_state, .rows = rows, .targets = targets, .fields = fields };
-    }
-
-    fn deinit(self: *AppRows) void {
-        self.arena.deinit();
-    }
-};
-
-/// In Jump Mode with an empty query, only this many recent Workspaces are
-/// listed, so the Windows section stays in view; typing searches them all.
-const jump_recent_workspaces = 5;
-
-/// A Mode while it is open. Everything shown is a snapshot taken when the
-/// Mode opened, owned by `arena`. `rows`, `targets` and `fields` are
-/// parallel; `shown` holds indices into them, in display order.
-const Mode = struct {
-    kind: ModeKind,
-    arena: std.heap.ArenaAllocator,
-    rows: std.ArrayList(ui_mod.Row) = .empty,
-    targets: std.ArrayList(Target) = .empty,
-    fields: std.ArrayList([]const []const u8) = .empty,
-    sections: std.ArrayList(Section) = .empty,
-    shown_buf: []usize = &.{},
-    rank_buf: []usize = &.{},
-    shown: []usize = &.{},
-    selection: usize = 0,
-    query: std.ArrayList(u8) = .empty,
-};
 
 pub const Daemon = struct {
     gpa: Allocator,
     wm: xwm.Wm,
     ui: ui_mod.Ui,
     listen_fd: c_int,
-    state_file: StateFile,
-    names: [][]u8,
+    ws_state_file: StateFile,
+    names: []const []const u8,
     current: u32,
     ws_history: core.WorkspaceHistory,
     win_history: core.WindowHistory,
@@ -202,7 +104,7 @@ pub const Daemon = struct {
             .wm = wm,
             .ui = try ui_mod.Ui.init(wm.dpy, wm.screen),
             .listen_fd = listen_fd,
-            .state_file = try StateFile.init(gpa, "workspace-history"),
+            .ws_state_file = try StateFile.init(gpa, "workspace-history"),
             .names = try wm.workspaceNames(gpa),
             .current = wm.currentWorkspace(),
             .ws_history = .init(gpa),
@@ -215,13 +117,13 @@ pub const Daemon = struct {
         };
         defer self.deinit();
 
-        const saved = try self.state_file.read(gpa);
+        const saved = try self.ws_state_file.read(gpa);
         defer gpa.free(saved);
-        try self.ws_history.load(saved, self.namesConst());
-        try self.ws_history.visit(self.current, self.namesConst());
-        self.save();
+        try self.ws_history.load(saved, self.names);
+        try self.ws_history.visit(self.current, self.names);
+        self.saveWorkspaceHistory();
         const active = self.wm.activeWindow();
-        if (active != 0) try self.win_history.focus(@truncate(active));
+        if (active != 0) try self.win_history.focus(active);
 
         const saved_apps = try self.app_state_file.read(gpa);
         defer gpa.free(saved_apps);
@@ -243,11 +145,7 @@ pub const Daemon = struct {
         self.app_history.deinit();
         self.app_rows.deinit();
         self.app_state_file.deinit(self.gpa);
-        self.state_file.deinit(self.gpa);
-    }
-
-    fn namesConst(self: *const Daemon) []const []const u8 {
-        return @ptrCast(self.names);
+        self.ws_state_file.deinit(self.gpa);
     }
 
     fn loop(self: *Daemon) !void {
@@ -273,7 +171,7 @@ pub const Daemon = struct {
             if (fds[2].revents != 0) return;
             if (fds[0].revents & (c.POLLHUP | c.POLLERR) != 0) return error.XConnectionLost;
             if (fds[1].revents & c.POLLIN != 0) self.accept();
-            if (fds[3].revents & c.POLLIN != 0 and self.app_watcher.drain()) self.rescan_at = nowMs() + rescan_delay_ms;
+            if (fds[3].revents & c.POLLIN != 0 and self.app_watcher.drain()) self.rescan_at = sys.nowMs() + rescan_delay_ms;
             // Requests and key presses come first.
             if (self.untilRescan() == 0 and fds[0].revents == 0) self.rescan();
         }
@@ -283,13 +181,7 @@ pub const Daemon = struct {
     fn untilRescan(self: *const Daemon) c_int {
         const at = self.rescan_at orelse return -1;
         if (self.mode != null) return -1;
-        return @intCast(std.math.clamp(at - nowMs(), 0, rescan_delay_ms));
-    }
-
-    fn nowMs() i64 {
-        var ts: c.struct_timespec = undefined;
-        _ = c.clock_gettime(c.CLOCK_MONOTONIC, &ts);
-        return @as(i64, ts.tv_sec) * 1000 + @divTrunc(@as(i64, ts.tv_nsec), 1_000_000);
+        return @intCast(std.math.clamp(at - sys.nowMs(), 0, rescan_delay_ms));
     }
 
     fn accept(self: *Daemon) void {
@@ -297,13 +189,13 @@ pub const Daemon = struct {
         if (fd < 0) return;
         defer _ = c.close(fd);
         var buf: [256]u8 = undefined;
-        const req = ipc.receive(fd, &buf) orelse return;
-        trace.begin(@tagName(req.command));
-        self.handleRequest(req) catch |err| log.err("handling {t}: {t}", .{ req.command, err });
+        const command = ipc.receive(fd, &buf) orelse return;
+        trace.begin(@tagName(command));
+        self.handleCommand(command) catch |err| log.err("handling {t}: {t}", .{ command, err });
     }
 
-    fn handleRequest(self: *Daemon, req: ipc.Request) !void {
-        switch (req.command) {
+    fn handleCommand(self: *Daemon, command: ipc.Command) !void {
+        switch (command) {
             .toggle => {
                 self.closeMode();
                 if (self.ws_history.previous()) |prev| {
@@ -339,34 +231,31 @@ pub const Daemon = struct {
 
     fn rootChanged(self: *Daemon, atom: c.Atom) !void {
         const a = self.wm.atoms;
-        if (atom == a.net_current_desktop) {
+        if (atom == a._NET_CURRENT_DESKTOP) {
             self.current = self.wm.currentWorkspace();
-            try self.ws_history.visit(self.current, self.namesConst());
-            self.save();
-        } else if (atom == a.net_desktop_names or atom == a.net_number_of_desktops) {
+            try self.ws_history.visit(self.current, self.names);
+            self.saveWorkspaceHistory();
+        } else if (atom == a._NET_DESKTOP_NAMES or atom == a._NET_NUMBER_OF_DESKTOPS) {
             const names = try self.wm.workspaceNames(self.gpa);
             xwm.freeNames(self.gpa, self.names);
             self.names = names;
-            try self.ws_history.namesChanged(self.namesConst());
-            self.save();
-            self.settleCreated(atom == a.net_desktop_names);
-        } else if (atom == a.net_active_window) {
+            try self.ws_history.namesChanged(self.names);
+            self.saveWorkspaceHistory();
+            self.settleCreated(atom == a._NET_DESKTOP_NAMES);
+        } else if (atom == a._NET_ACTIVE_WINDOW) {
             const id = self.wm.activeWindow();
-            if (id != 0 and id != self.ui.win) try self.win_history.focus(@truncate(id));
-        } else if (atom == a.net_client_list) {
+            if (id != 0 and id != self.ui.win) try self.win_history.focus(id);
+        } else if (atom == a._NET_CLIENT_LIST) {
             const ids = try self.wm.clientList(self.gpa);
             defer self.gpa.free(ids);
-            const live = try self.gpa.alloc(core.WindowId, ids.len);
-            defer self.gpa.free(live);
-            for (ids, live) |id, *l| l.* = @truncate(id);
-            self.win_history.retain(live);
+            self.win_history.retain(ids);
         }
     }
 
     /// Switches to the Workspace being created once it exists, and names it.
     fn settleCreated(self: *Daemon, names_changed: bool) void {
         const made = if (self.created) |*m| m else return;
-        if (nowMs() > made.until) {
+        if (sys.nowMs() > made.until) {
             if (!made.switched) log.warn("the new Workspace \"{s}\" never appeared", .{made.name});
             return self.forgetCreated();
         }
@@ -384,7 +273,7 @@ pub const Daemon = struct {
 
     fn nameCreated(self: *Daemon) void {
         const made = self.created orelse return;
-        self.wm.nameWorkspace(self.gpa, made.via, self.namesConst(), made.index, made.name) catch |err| {
+        self.wm.nameWorkspace(self.gpa, made.via, self.names, made.index, made.name) catch |err| {
             log.err("naming a new Workspace: {t}", .{err});
         };
     }
@@ -394,11 +283,12 @@ pub const Daemon = struct {
         self.created = null;
     }
 
-    fn save(self: *Daemon) void {
-        var w: std.Io.Writer.Allocating = .init(self.gpa);
-        defer w.deinit();
-        self.ws_history.serialize(&w.writer) catch return;
-        self.state_file.write(w.written()) catch |err| log.err("saving Workspace History: {t}", .{err});
+    fn saveWorkspaceHistory(self: *Daemon) void {
+        self.ws_state_file.save(self.gpa, self.ws_history) catch |err| log.err("saving Workspace History: {t}", .{err});
+    }
+
+    fn saveAppHistory(self: *Daemon) void {
+        self.app_state_file.save(self.gpa, self.app_history) catch |err| log.err("saving Application History: {t}", .{err});
     }
 
     /// Reads the Applications again, keeping the old ones if that fails. An
@@ -428,16 +318,9 @@ pub const Daemon = struct {
         self.app_rows = rows;
     }
 
-    fn saveAppHistory(self: *Daemon) void {
-        var w: std.Io.Writer.Allocating = .init(self.gpa);
-        defer w.deinit();
-        self.app_history.serialize(&w.writer) catch return;
-        self.app_state_file.write(w.written()) catch |err| log.err("saving Application History: {t}", .{err});
-    }
-
     // ---- Modes ---------------------------------------------------------
 
-    fn openMode(self: *Daemon, kind: ModeKind) !void {
+    fn openMode(self: *Daemon, kind: mode_mod.Kind) !void {
         if (self.mode) |*m| {
             if (m.kind == kind) return;
             // Closing the popup first would queue a FocusOut, which would
@@ -447,14 +330,9 @@ pub const Daemon = struct {
             return trace.drawn(self.wm.dpy);
         }
 
-        var mode: Mode = .{ .kind = kind, .arena = .init(self.gpa) };
-        errdefer mode.arena.deinit();
-        try self.snapshot(&mode);
-        self.mode = mode;
-        self.refilter() catch |err| {
-            self.closeMode();
-            return err;
-        };
+        self.mode = .init(self.gpa, kind);
+        errdefer self.closeMode();
+        try self.fillMode(&self.mode.?);
 
         const monitor = ui_mod.chooseMonitor(self.wm.dpy, self.wm.root, self.wm.activeWindow());
         if (!self.ui.show(monitor, c.CurrentTime, self.mode.?.rows.items.len)) {
@@ -466,267 +344,62 @@ pub const Daemon = struct {
         trace.drawn(self.wm.dpy);
     }
 
-    /// Builds the Mode's sections and rows from the current Workspaces and
-    /// Windows. Jump Mode gets a headed section for each kind.
-    fn snapshot(self: *Daemon, m: *Mode) !void {
-        const arena = m.arena.allocator();
-        // Launch Mode needs nothing from the X server.
-        const windows = if (m.kind == .launch) &.{} else try self.wm.windows(arena, self.ui.win);
-        const headed = m.kind == .jump;
-        if (m.kind == .workspaces or m.kind == .jump) {
-            try self.addWorkspaceSection(m, windows, if (headed) "Workspaces" else null);
-            if (headed) m.sections.items[m.sections.items.len - 1].empty_query_limit = jump_recent_workspaces;
-        }
-        if (m.kind == .windows or m.kind == .jump) {
-            try self.addWindowSection(m, windows, if (headed) "Windows" else null);
-        }
-        if (m.kind == .launch or m.kind == .jump) {
-            try self.addAppSection(m, if (headed) "Applications" else null);
-        }
-        m.shown_buf = try arena.alloc(usize, m.rows.items.len);
-        m.rank_buf = try arena.alloc(usize, m.rows.items.len);
-    }
-
-    fn addRow(m: *Mode, row: ui_mod.Row, target: Target, fields: []const []const u8) !void {
-        const arena = m.arena.allocator();
-        try m.rows.append(arena, row);
-        try m.targets.append(arena, target);
-        try m.fields.append(arena, fields);
-    }
-
-    fn beginSection(m: *Mode, heading: ?[]const u8) !Section {
-        var section: Section = .{ .heading = null, .start = 0, .len = 0 };
-        if (heading) |h| {
-            section.heading = m.rows.items.len;
-            try addRow(m, .{ .primary = h, .secondary = "", .heading = true }, .heading, &.{});
-        }
-        section.start = m.rows.items.len;
-        return section;
-    }
-
-    fn endSection(m: *Mode, section: *Section) !void {
-        section.len = m.rows.items.len - section.start;
-        try m.sections.append(m.arena.allocator(), section.*);
-    }
-
-    /// Workspaces in Workspace History order, then any never visited.
-    fn addWorkspaceSection(self: *Daemon, m: *Mode, windows: []const xwm.Window, heading: ?[]const u8) !void {
-        const arena = m.arena.allocator();
-        const count: u32 = @intCast(self.names.len);
-        const order = try arena.alloc(u32, count);
-        var n: usize = 0;
-        for (self.ws_history.entries.items) |e| {
-            if (e.index < count) {
-                order[n] = e.index;
-                n += 1;
-            }
-        }
-        for (0..count) |i| {
-            const idx: u32 = @intCast(i);
-            if (std.mem.indexOfScalar(u32, order[0..n], idx) == null) {
-                order[n] = idx;
-                n += 1;
-            }
-        }
-
-        var section = try beginSection(m, heading);
-        for (order) |idx| {
-            // Apps on this Workspace, for the dim column.
-            var apps: std.ArrayList([]const u8) = .empty;
-            for (windows) |w| {
-                if (w.workspace != idx or w.app.len == 0) continue;
-                var seen = false;
-                for (apps.items) |a| {
-                    if (std.mem.eql(u8, a, w.app)) seen = true;
-                }
-                if (!seen) try apps.append(arena, w.app);
-            }
-            const name = try arena.dupe(u8, self.names[idx]);
-            const app_list = try std.mem.join(arena, ", ", apps.items);
-            const secondary = if (app_list.len > 0)
-                try std.fmt.allocPrint(arena, "{d} · {s}", .{ idx + 1, app_list })
-            else
-                try std.fmt.allocPrint(arena, "{d}", .{idx + 1});
-            const fields = try arena.alloc([]const u8, 1);
-            fields[0] = name;
-            try addRow(m, .{ .primary = name, .secondary = secondary }, .{ .workspace = idx }, fields);
-        }
-        try endSection(m, &section);
-    }
-
-    /// Windows in Window History order, then the rest in client-list order.
-    fn addWindowSection(self: *Daemon, m: *Mode, windows_in: []const xwm.Window, heading: ?[]const u8) !void {
-        const arena = m.arena.allocator();
-        const windows = try arena.dupe(xwm.Window, windows_in);
-        std.sort.insertion(xwm.Window, windows, &self.win_history, struct {
-            fn lessThan(h: *const core.WindowHistory, a: xwm.Window, b: xwm.Window) bool {
-                return h.rankOf(@truncate(a.id)) < h.rankOf(@truncate(b.id));
-            }
-        }.lessThan);
-
-        var section = try beginSection(m, heading);
-        for (windows) |w| {
-            const ws_name: []const u8 = if (w.workspace == xwm.sticky)
-                "all Workspaces"
-            else if (w.workspace < self.names.len)
-                try arena.dupe(u8, self.names[w.workspace])
-            else
-                "";
-            const fields = try arena.alloc([]const u8, 3);
-            fields[0] = w.title;
-            fields[1] = w.app;
-            fields[2] = ws_name;
-            try addRow(m, .{
-                .primary = if (w.title.len > 0) w.title else w.app,
-                .secondary = try std.fmt.allocPrint(arena, "{s} · {s}", .{ w.app, ws_name }),
-            }, .{ .window = w }, fields);
-        }
-        try endSection(m, &section);
-    }
-
-    /// Applications in Application History order, then the rest by name.
-    fn addAppSection(self: *Daemon, m: *Mode, heading: ?[]const u8) !void {
-        const arena = m.arena.allocator();
-        var section = try beginSection(m, heading);
-        try m.rows.appendSlice(arena, self.app_rows.rows);
-        try m.targets.appendSlice(arena, self.app_rows.targets);
-        try m.fields.appendSlice(arena, self.app_rows.fields);
-        section.ranker.how = .name_first;
-        // Jump Mode only says they're there until you type.
-        if (heading != null) section.empty_query_limit = 0;
-        try endSection(m, &section);
+    fn fillMode(self: *Daemon, m: *Mode) !void {
+        try m.fill(.{
+            .names = self.names,
+            .ws_history = &self.ws_history,
+            // Launch Mode needs nothing from the X server.
+            .windows = if (m.kind == .launch) &.{} else try self.wm.windows(m.arena.allocator(), self.ui.win),
+            .win_history = &self.win_history,
+            .apps = &self.app_rows,
+        });
     }
 
     fn closeMode(self: *Daemon) void {
         self.ui.hide();
         if (self.mode) |*m| {
-            m.query.deinit(self.gpa);
-            m.arena.deinit();
+            m.deinit();
             self.mode = null;
         }
     }
 
     fn render(self: *Daemon) void {
         const m = &(self.mode orelse return);
-        const prompt = switch (m.kind) {
-            .jump => "Jump",
-            .windows => "Window",
-            .workspaces => "Workspace",
-            .launch => "Launch",
-        };
-        self.ui.render(prompt, m.query.items, m.rows.items, m.shown, m.selection);
+        self.ui.render(m.kind.prompt(), m.query.items, m.rows.items, m.shown, m.selection);
     }
 
-    fn isHeading(m: *const Mode, pos: usize) bool {
-        return m.targets.items[m.shown[pos]] == .heading;
-    }
-
-    /// Moves the Selection by `delta` selectable rows, skipping headings.
-    /// It stops at the first and last entries rather than wrapping.
     fn move(self: *Daemon, delta: isize) void {
         const m = &(self.mode orelse return);
-        if (m.shown.len == 0) return;
-        var pos = m.selection;
-        var steps = @abs(delta);
-        var candidate = pos;
-        while (steps > 0) {
-            if (delta > 0) {
-                if (candidate + 1 >= m.shown.len) break;
-                candidate += 1;
-            } else {
-                if (candidate == 0) break;
-                candidate -= 1;
-            }
-            if (!isHeading(m, candidate)) {
-                pos = candidate;
-                steps -= 1;
-            }
-        }
-        m.selection = pos;
+        m.move(delta);
         self.render();
-    }
-
-    /// Re-ranks every section against the query. Each section is ranked
-    /// on its own; a heading is shown only above a non-empty section, or
-    /// with a note that typing will fill it.
-    fn refilter(self: *Daemon) !void {
-        const m = &(self.mode orelse return);
-        var n: usize = 0;
-        for (m.sections.items) |*s| {
-            const limit = if (m.query.items.len == 0) s.empty_query_limit else null;
-            var note: []const u8 = "";
-            var ranked: []const usize = &.{};
-            if (limit == 0) {
-                if (s.len > 0) note = "type to search";
-            } else {
-                ranked = try s.ranker.rank(m.arena.allocator(), m.query.items, m.fields.items[s.start..][0..s.len], m.rank_buf);
-                if (limit) |l| {
-                    if (ranked.len > l) {
-                        note = try std.fmt.allocPrint(m.arena.allocator(), "{d} of {d} · type to search all", .{ l, ranked.len });
-                        ranked = ranked[0..l];
-                    }
-                }
-            }
-            if (s.heading) |h| m.rows.items[h].secondary = note;
-            if (ranked.len == 0 and note.len == 0) continue;
-            if (s.heading) |h| {
-                m.shown_buf[n] = h;
-                n += 1;
-            }
-            for (ranked) |r| {
-                m.shown_buf[n] = s.start + r;
-                n += 1;
-            }
-        }
-        m.shown = m.shown_buf[0..n];
-        m.selection = defaultSelection(m);
-        self.render();
-    }
-
-    /// With a query: the first match. Without one: the 2nd entry of the
-    /// last section that lists any — the Previous Window in Jump and Window Mode, the
-    /// Previous Workspace in Workspace Mode — else the first entry. Launch
-    /// Mode has no "current" entry to skip, so it starts at the first.
-    fn defaultSelection(m: *const Mode) usize {
-        var first: ?usize = null;
-        for (0..m.shown.len) |pos| {
-            if (!isHeading(m, pos)) {
-                first = pos;
-                break;
-            }
-        }
-        if (m.query.items.len == 0 and m.kind != .launch and m.sections.items.len > 0) {
-            var i = m.sections.items.len - 1;
-            while (i > 0 and (m.sections.items[i].len == 0 or m.sections.items[i].empty_query_limit == 0)) i -= 1;
-            const last = m.sections.items[i];
-            var seen: usize = 0;
-            for (m.shown, 0..) |row, pos| {
-                if (row < last.start or row >= last.start + last.len) continue;
-                seen += 1;
-                if (seen == 2) return pos;
-            }
-        }
-        return first orelse 0;
     }
 
     fn keyPressed(self: *Daemon, ev: *c.XKeyEvent) !void {
         const m = &(self.mode orelse return);
         switch (self.ui.key(ev, &m.query, self.gpa)) {
             .none => {},
-            .edited => try self.refilter(),
+            .edited => {
+                try m.filter();
+                self.render();
+            },
             .reload => try self.reload(),
             .next_mode => try self.rotate(m.kind.next()),
             .previous_mode => try self.rotate(m.kind.previous()),
             .jump_mode => if (m.kind != .jump) try self.rotate(.jump),
             .down => self.move(1),
             .up => self.move(-1),
-            // A page keeps one row of overlap, so you can see where you were.
-            .page_down => self.move(@intCast(@max(1, self.ui.page_rows - 1))),
-            .page_up => self.move(-@as(isize, @intCast(@max(1, self.ui.page_rows - 1)))),
+            .page_down => self.move(self.page()),
+            .page_up => self.move(-self.page()),
             .cancel => self.closeMode(),
             .accept => self.acceptSelection(ev.time),
             .accept_create => self.createFromQuery(),
         }
+    }
+
+    /// How far a page moves: one row less than it shows, so you can see
+    /// where you were.
+    fn page(self: *const Daemon) isize {
+        return @intCast(@max(2, self.ui.page_rows) - 1);
     }
 
     /// Ctrl+R: reads the Applications again and refreshes the open Mode,
@@ -738,23 +411,20 @@ pub const Daemon = struct {
     }
 
     /// Changes the open Mode to another, keeping the query.
-    fn rotate(self: *Daemon, kind: ModeKind) !void {
+    fn rotate(self: *Daemon, kind: mode_mod.Kind) !void {
         trace.relabel("rotate");
         try self.replaceMode(kind);
     }
 
     /// Puts a fresh Mode in place of the open one, keeping the query. The
-    /// popup stays up, with its grabs. The old Mode is freed first, as the
-    /// heap wouldn't shrink again after holding both.
-    fn replaceMode(self: *Daemon, kind: ModeKind) !void {
+    /// popup stays up, with its grabs.
+    fn replaceMode(self: *Daemon, kind: mode_mod.Kind) !void {
         const m = &(self.mode orelse return);
         errdefer self.closeMode();
-        const query = m.query;
-        m.arena.deinit();
-        m.* = .{ .kind = kind, .arena = .init(self.gpa), .query = query };
-        try self.snapshot(m);
+        m.restart(kind);
+        try self.fillMode(m);
         self.ui.resize(m.rows.items.len);
-        try self.refilter();
+        self.render();
     }
 
     /// Shift+Enter in Jump or Workspace Mode: a new Workspace named after the query.
@@ -776,13 +446,12 @@ pub const Daemon = struct {
         self.created = .{ .index = new_index, .name = owned, .via = via, .until = 0 };
         if (via == .xfconf) self.nameCreated();
         // From now, as xfconf-query can be slow.
-        self.created.?.until = nowMs() + Created.window_ms;
+        self.created.?.until = sys.nowMs() + Created.window_ms;
     }
 
     fn acceptSelection(self: *Daemon, time: c.Time) void {
         const m = &(self.mode orelse return);
-        if (m.shown.len == 0) return;
-        const target = m.targets.items[m.shown[m.selection]];
+        const target = m.selected() orelse return;
         self.closeMode();
         switch (target) {
             .heading => {},

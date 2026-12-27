@@ -14,7 +14,9 @@ A keyboard-driven Workspace/Window switcher and application launcher for X11, in
 ## Layout
 
 - `src/core/`: pure logic (matching, histories, `.desktop` parsing). It stays free of X and libc, so it can be unit-tested and fuzzed. Put new logic here when it can live without X.
-- `src/daemon.zig`: the event loop and the Modes; ties together `xwm.zig` (EWMH, xfconf), `ui.zig` (Xlib/Xft drawing), `apps.zig` and `ipc.zig`.
+- `src/mode.zig`: what each Mode lists, filtering it by the query, and the Selection. It makes no X calls, so its unit tests cover most changes to how Modes behave.
+- `src/daemon.zig`: the event loop, and acting on what the user chose; ties `mode.zig` to `xwm.zig` (EWMH, xfconf), `ui.zig` (Xlib/Xft drawing), `fonts.zig`, `apps.zig` and `ipc.zig`.
+- `src/sys.zig`: shared libc helpers, such as reading the environment, clocks and forking. Look here before calling libc for one of those.
 - `src/c.h`: every C header, translated once and imported as `c`.
 - `test/session.py`: the private Xvfb session shared by the integration tests and the perf suite.
 

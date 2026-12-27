@@ -11,6 +11,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const c = @import("c");
 const ipc = @import("ipc.zig");
+const sys = @import("sys.zig");
 const Daemon = @import("daemon.zig").Daemon;
 
 const usage =
@@ -25,7 +26,7 @@ const usage =
 
 pub fn main(init: std.process.Init) !void {
     const args = try init.minimal.args.toSlice(init.arena.allocator());
-    if (args.len < 2) return sendToDaemon(.{ .command = .jump });
+    if (args.len < 2) return sendToDaemon(.jump);
 
     const cmd = args[1];
     if (std.mem.eql(u8, cmd, "daemon")) {
@@ -40,7 +41,7 @@ pub fn main(init: std.process.Init) !void {
 
     const command = std.meta.stringToEnum(ipc.Command, cmd) orelse return fail(usage);
     if (args.len > 2) return fail(usage);
-    try sendToDaemon(.{ .command = command });
+    try sendToDaemon(command);
 }
 
 fn fail(msg: []const u8) error{InvalidArguments} {
@@ -49,38 +50,25 @@ fn fail(msg: []const u8) error{InvalidArguments} {
 }
 
 /// Sends a request, starting the daemon first if it isn't running.
-fn sendToDaemon(req: ipc.Request) !void {
+fn sendToDaemon(command: ipc.Command) !void {
     const path = try ipc.socketPath();
     const fd = ipc.connect(path.slice()) catch blk: {
         try spawnDaemon();
         var tries: usize = 0;
         while (tries < 200) : (tries += 1) {
             if (ipc.connect(path.slice())) |fd| break :blk fd else |_| {}
-            var ts = c.struct_timespec{ .tv_sec = 0, .tv_nsec = 10 * std.time.ns_per_ms };
-            _ = c.nanosleep(&ts, null);
+            sys.sleepMs(10);
         }
         return error.DaemonDidNotStart;
     };
     defer _ = c.close(fd);
-    try ipc.send(fd, req);
+    try ipc.send(fd, command);
 }
 
 fn spawnDaemon() !void {
-    const pid = c.fork();
-    if (pid < 0) return error.ForkFailed;
-    if (pid > 0) {
-        var status: c_int = 0;
-        _ = c.waitpid(pid, &status, 0);
-        return;
-    }
-    // Child: detach fully (double fork) so the daemon outlives the client.
-    _ = c.setsid();
-    if (c.fork() != 0) c._exit(0);
-    const devnull = c.open("/dev/null", c.O_RDWR);
-    if (devnull >= 0) {
-        _ = c.dup2(devnull, 0);
-        _ = c.dup2(devnull, 1);
-    }
+    // The daemon must outlive the client.
+    if (try sys.forkDetached() == .parent) return;
+    sys.detachFds(&.{ 0, 1 });
     // Exec the resolved path, not /proc/self/exe, so the process is named xfjmp.
     var exe_buf: [4096:0]u8 = undefined;
     const n = c.readlink("/proc/self/exe", &exe_buf, exe_buf.len);
@@ -96,5 +84,7 @@ fn spawnDaemon() !void {
 test {
     _ = @import("apps.zig");
     _ = @import("ipc.zig");
+    _ = @import("mode.zig");
     _ = @import("state_file.zig");
+    _ = @import("sys.zig");
 }

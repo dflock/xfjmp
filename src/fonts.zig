@@ -18,6 +18,7 @@ pub const Fonts = struct {
     screen: c_int,
     /// What the main font was opened by; fallbacks should resemble it.
     name: [:0]const u8,
+    /// Also sets the height of a row.
     main: *c.XftFont,
     fallbacks: [max_fallbacks]*c.XftFont = undefined,
     fallback_count: usize = 0,
@@ -26,6 +27,11 @@ pub const Fonts = struct {
     missing_count: usize = 0,
 
     pub const Run = struct { font: *c.XftFont, text: []const u8 };
+
+    pub fn init(dpy: *c.Display, screen: c_int, name: [:0]const u8) !Fonts {
+        const main = c.XftFontOpenName(dpy, screen, name) orelse return error.FontNotFound;
+        return .{ .dpy = dpy, .screen = screen, .name = name, .main = main };
+    }
 
     pub fn deinit(self: *Fonts) void {
         self.closeFallbacks();
