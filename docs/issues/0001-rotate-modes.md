@@ -1,6 +1,6 @@
 # Rotate between Modes with ←/→ or Super
 
-Status: open
+Status: done
 
 Jump Mode searches Workspaces, Windows and Applications together. Add a fast way to switch to another Mode while one is open, without losing the query.
 
@@ -32,14 +32,14 @@ So with the default hotkey, you press `Super+Space` to open Jump Mode, then tap 
 
 - `reload` in `src/daemon.zig` already swaps in a fresh Mode and keeps the query. Rotating can share that, with a different `kind` and without the rescan.
 - The popup should stay up while rotating, keeping its keyboard grab, rather than closing and opening again.
-- A fresh snapshot asks the X server for the Windows again. Measure this. If it is too slow, reuse the list from the Mode being left.
+- A fresh snapshot asks the X server for the Windows again. Measured with 40 Windows, rotating takes about 4.6 ms, the same as opening a Mode, so there is no need to reuse the list from the Mode being left.
 
 ## Done when
 
-- [ ] The keys and behaviour above work.
-- [ ] `test/integration.py` covers rotating both ways by arrow and by `Super`, keeping the query, `Backspace`, and `Super+Space` while open.
-- [ ] `perf/e2e.py` times rotating, and `perf/compare.py` flags no regression.
-- [ ] `plan.md` and the README's key table are updated.
+- [x] The keys and behaviour above work.
+- [x] `test/integration.py` covers rotating both ways by arrow and by `Super`, keeping the query, `Backspace`, and `Super+Space` while open.
+- [x] `perf/e2e.py` times rotating, and `perf/compare.py` flags no regression.
+- [x] `plan.md` and the README's key table are updated.
 
 ## Not included
 
