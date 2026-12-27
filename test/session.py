@@ -180,8 +180,9 @@ def pin(pid, core):
 
 def keep_awake(core):
     """Spins on a core at idle priority, so it doesn't clock down between
-    iterations; that swamps everything else. Real work preempts it."""
-    p = subprocess.Popen([sys.executable, "-c", "while True: pass"])
+    iterations; that swamps everything else. It yields all the time, as newer
+    kernels can otherwise make real work wait for the next tick, up to 1 ms."""
+    p = subprocess.Popen([sys.executable, "-c", "import os\nwhile True: os.sched_yield()"])
     os.sched_setscheduler(p.pid, os.SCHED_IDLE, os.sched_param(0))
     pin(p.pid, core)
     return p

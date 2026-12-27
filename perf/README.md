@@ -16,7 +16,7 @@ The suite needs Python 3 and these packages: `xvfb xfwm4 xfconf xterm xdotool wm
   - It is worse in every round.
 
   It also reports daemon startup, the Application scan and memory, but they cannot fail the comparison.
-- Both binaries run in one X session. They alternate, pinned to their own cores. Idle-priority spinners stop those cores from clocking down. Without the spinners, identical binaries differed by over 10%.
+- Both binaries run in one X session. They alternate, pinned to their own cores. Idle-priority spinners stop those cores from clocking down. Without the spinners, identical binaries differed by over 10%. They must yield: on Linux 7.0, spinners that did not yield made `open-jump` take 450 ms instead of 5.
 - Xvfb has no GPU or compositor, so the times cover xfjmp's own work plus X round-trips. They do not include the time until pixels reach a screen.
 - The session has 13 Workspaces, 40 Windows and 300 `.desktop` files.
 
