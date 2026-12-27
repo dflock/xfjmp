@@ -28,7 +28,7 @@ NOT_GATED = {"startup-to-first-frame", "scan-apps"}
 # this much. In nanoseconds, or KiB for memory.
 E2E_LIMIT, BENCH_LIMIT = (0.05, 20_000), (0.05, 2_000)
 LIMITS = {
-    # Hardly varies, so even a small rise is real.
+    # Varies by up to about 40 KiB.
     "own-memory-kib": (0, 64),
     # Varies by over 100 KiB. This is to catch a new library, or the like.
     "rss-kib": (0.05, 256),

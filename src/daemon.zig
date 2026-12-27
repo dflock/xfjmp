@@ -743,18 +743,15 @@ pub const Daemon = struct {
     }
 
     /// Puts a fresh Mode in place of the open one, keeping the query. The
-    /// popup stays up, with its grabs.
+    /// popup stays up, with its grabs. The old Mode is freed first, as the
+    /// heap wouldn't shrink again after holding both.
     fn replaceMode(self: *Daemon, kind: ModeKind) !void {
         const m = &(self.mode orelse return);
         errdefer self.closeMode();
-        var fresh: Mode = .{ .kind = kind, .arena = .init(self.gpa) };
-        self.snapshot(&fresh) catch |err| {
-            fresh.arena.deinit();
-            return err;
-        };
-        fresh.query = m.query;
+        const query = m.query;
         m.arena.deinit();
-        m.* = fresh;
+        m.* = .{ .kind = kind, .arena = .init(self.gpa), .query = query };
+        try self.snapshot(m);
         self.ui.resize(m.rows.items.len);
         try self.refilter();
     }

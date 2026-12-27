@@ -17,7 +17,7 @@ The suite needs Python 3 and these packages: `xvfb xfwm4 xfconf xterm xdotool wm
 
   It also reports daemon startup and the Application scan, but they cannot fail the comparison.
 - It also fails if the daemon uses more memory in every round, by more than these limits:
-  - `own-memory-kib`: 64 KiB. This is the memory that belongs to the daemon alone (`RssAnon`), such as its heap. It is the number to keep small. It hardly varies between runs, so the limit is tight.
+  - `own-memory-kib`: 64 KiB. This is the memory that belongs to the daemon alone (`RssAnon`), such as its heap. It is the number to keep small. It varies by up to about 40 KiB between runs, so the limit is tight. In December 2026 it was about 2300 KiB.
   - `rss-kib`: 5%. This is everything resident, as `top` shows it. Most of it is libraries, fonts and locale data, whose pages are mostly shared with other programs. It varies by over 100 KiB, and system updates change it. The limit is there to catch costs such as a new library.
 
   If a change is worth more memory than that, say so in its commit message.
