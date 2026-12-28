@@ -6,7 +6,7 @@
    match-leak-kinds: definite
    fun:malloc
    fun:XftDrawCreate
-   fun:ui.Ui.ensureBuffer
+   fun:x11.popup.Popup.ensureBuffer
 }
 {
    one-off font

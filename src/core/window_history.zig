@@ -3,9 +3,7 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
-
-/// An X window id.
-pub const WindowId = u32;
+const WindowId = @import("window.zig").WindowId;
 
 pub const WindowHistory = struct {
     gpa: Allocator,

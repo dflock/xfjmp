@@ -87,4 +87,5 @@ test {
     _ = @import("mode.zig");
     _ = @import("state_file.zig");
     _ = @import("sys.zig");
+    _ = @import("ui.zig");
 }

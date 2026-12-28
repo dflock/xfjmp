@@ -1,10 +1,10 @@
 //! The Modes: what each lists, how a query filters it, and the Selection.
-//! Nothing here talks to the X server; the daemon does, and hands it Windows.
+//! Nothing here talks to the desktop; the daemon does, and hands it Windows.
 
 const std = @import("std");
 const core = @import("core");
-const xwm = @import("xwm.zig");
 const App = @import("apps.zig").App;
+const Window = core.Window;
 const Row = @import("ui.zig").Row;
 const Allocator = std.mem.Allocator;
 
@@ -43,7 +43,7 @@ pub const Kind = enum {
 pub const Target = union(enum) {
     heading,
     workspace: u32,
-    window: xwm.Window,
+    window: Window,
     /// Its strings belong to the daemon's `apps`.
     app: App,
 };
@@ -103,7 +103,7 @@ pub const Sources = struct {
     names: []const []const u8,
     ws_history: *const core.WorkspaceHistory,
     /// Kept by the Mode, so they must come from its arena.
-    windows: []const xwm.Window,
+    windows: []const Window,
     win_history: *const core.WindowHistory,
     /// These rows are copied, but not their strings.
     apps: *const AppRows,
@@ -224,16 +224,16 @@ pub const Mode = struct {
     /// Windows in Window History order, then the rest in client-list order.
     fn addWindowSection(m: *Mode, from: Sources, heading: ?[]const u8) !void {
         const arena = m.arena.allocator();
-        const windows = try arena.dupe(xwm.Window, from.windows);
-        std.sort.insertion(xwm.Window, windows, from.win_history, struct {
-            fn lessThan(h: *const core.WindowHistory, a: xwm.Window, b: xwm.Window) bool {
+        const windows = try arena.dupe(Window, from.windows);
+        std.sort.insertion(Window, windows, from.win_history, struct {
+            fn lessThan(h: *const core.WindowHistory, a: Window, b: Window) bool {
                 return h.rankOf(a.id) < h.rankOf(b.id);
             }
         }.lessThan);
 
         var section = try m.beginSection(heading);
         for (windows) |w| {
-            const ws_name: []const u8 = if (w.workspace == xwm.sticky)
+            const ws_name: []const u8 = if (w.workspace == Window.sticky)
                 "all Workspaces"
             else if (w.workspace < from.names.len)
                 try arena.dupe(u8, from.names[w.workspace])
@@ -363,9 +363,9 @@ const Fixture = struct {
     apps: AppRows,
 
     const names = [_][]const u8{ "W1", "W2", "W3", "W4", "W5", "W6", "W7" };
-    const windows = [_]xwm.Window{
+    const windows = [_]Window{
         .{ .id = 10, .title = "Notes", .app = "editor", .workspace = 1 },
-        .{ .id = 20, .title = "", .app = "clock", .workspace = xwm.sticky },
+        .{ .id = 20, .title = "", .app = "clock", .workspace = Window.sticky },
     };
 
     fn init(gpa: Allocator) !Fixture {

@@ -14,8 +14,10 @@ A keyboard-driven Workspace/Window switcher and application launcher for X11, in
 ## Layout
 
 - `src/core/`: pure logic (matching, histories, `.desktop` parsing). It stays free of X and libc, so it can be unit-tested and fuzzed. Put new logic here when it can live without X.
-- `src/mode.zig`: what each Mode lists, filtering it by the query, and the Selection. It makes no X calls, so its unit tests cover most changes to how Modes behave.
-- `src/daemon.zig`: the event loop, and acting on what the user chose; ties `mode.zig` to `xwm.zig` (EWMH, xfconf), `ui.zig` (Xlib/Xft drawing), `fonts.zig`, `apps.zig` and `ipc.zig`.
+- `src/mode.zig`: what each Mode lists, filtering it by the query, and the Selection. It doesn't talk to the desktop, so its unit tests cover most changes to how Modes behave.
+- `src/daemon.zig`: the event loop, and acting on what the user chose; ties `mode.zig` to the desktop, `ui.zig`, `apps.zig` and `ipc.zig`.
+- `src/ui.zig`: the popup's layout, and what each key does.
+- `src/x11/`: everything that knows about X. `desktop.zig` is Workspaces and Windows (EWMH, xfconf), `popup.zig` the popup's window and drawing (Xlib, Xft), and `events.zig` turns X events into those of `src/event.zig`. Keep X types and calls in here; [Wayland](docs/issues/0005-wayland.md) may come one day.
 - `src/sys.zig`: shared libc helpers, such as reading the environment, clocks and forking. Look here before calling libc for one of those.
 - `src/c.h`: every C header, translated once and imported as `c`.
 - `test/session.py`: the private Xvfb session shared by the integration tests and the perf suite.

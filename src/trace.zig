@@ -26,10 +26,14 @@ pub fn relabel(what: []const u8) void {
     if (fd >= 0) label = what;
 }
 
-/// Records the time since `begin`, once the X server has finished drawing.
-pub fn drawn(dpy: *c.Display) void {
-    if (fd < 0 or label.len == 0) return;
-    _ = c.XSync(dpy, c.False);
+/// Whether something was begun, so that its drawing should be waited for.
+pub fn pending() bool {
+    return fd >= 0 and label.len > 0;
+}
+
+/// Records the time since `begin`.
+pub fn end() void {
+    if (!pending()) return;
     const elapsed = sys.nowNs() - started;
     var buf: [64]u8 = undefined;
     const line = std.fmt.bufPrint(&buf, "{s} {d}\n", .{ label, elapsed }) catch return;

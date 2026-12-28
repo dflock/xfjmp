@@ -1,10 +1,14 @@
-//! The resident daemon: watches the root window to keep Workspace History
+//! The resident daemon: watches the desktop to keep Workspace History
 //! and Window History, serves client requests, and runs the Modes.
 
 const std = @import("std");
 const c = @import("c");
 const core = @import("core");
-const xwm = @import("xwm.zig");
+const Event = @import("event.zig").Event;
+const KeyPress = @import("event.zig").KeyPress;
+const desktop_mod = @import("x11/desktop.zig");
+const Desktop = desktop_mod.Desktop;
+const events = @import("x11/events.zig");
 const ipc = @import("ipc.zig");
 const ui_mod = @import("ui.zig");
 const Watcher = @import("watch.zig").Watcher;
@@ -35,7 +39,7 @@ const rescan_delay_ms = 500;
 
 pub const Daemon = struct {
     gpa: Allocator,
-    wm: xwm.Wm,
+    desktop: *Desktop,
     ui: ui_mod.Ui,
     listen_fd: c_int,
     ws_state_file: StateFile,
@@ -51,24 +55,6 @@ pub const Daemon = struct {
     app_rows: AppRows,
     app_state_file: StateFile,
     mode: ?Mode = null,
-    /// The Workspace last created, until it has surely settled.
-    created: ?Created = null,
-
-    /// A new Workspace can take a while to appear, or never do so. Its name
-    /// can also be overwritten: xfsettingsd answers a new Workspace by naming
-    /// it "Workspace N", which may come after its real name.
-    const Created = struct {
-        index: u32,
-        /// Owned.
-        name: []u8,
-        via: xwm.Wm.Via,
-        until: i64,
-        switched: bool = false,
-        /// So as not to fight a window manager that insists on its own names.
-        namings_left: u8 = 5,
-
-        const window_ms = 2000;
-    };
 
     pub fn run(gpa: Allocator) !void {
         trace.init();
@@ -93,20 +79,18 @@ pub const Daemon = struct {
         _ = c.signal(c.SIGTERM, requestStop);
         _ = c.signal(c.SIGINT, requestStop);
         _ = c.setlocale(c.LC_ALL, "");
-        if (c.XSupportsLocale() != 0) _ = c.XSetLocaleModifiers("");
 
-        var wm = try xwm.Wm.open();
-        defer wm.close();
-        wm.watchRoot();
+        var desktop: Desktop = try .open(gpa);
+        defer desktop.close();
 
         var self: Daemon = .{
             .gpa = gpa,
-            .wm = wm,
-            .ui = try ui_mod.Ui.init(wm.dpy, wm.screen),
+            .desktop = &desktop,
+            .ui = try .init(&desktop),
             .listen_fd = listen_fd,
             .ws_state_file = try StateFile.init(gpa, "workspace-history"),
-            .names = try wm.workspaceNames(gpa),
-            .current = wm.currentWorkspace(),
+            .names = try desktop.workspaceNames(gpa),
+            .current = desktop.currentWorkspace(),
             .ws_history = .init(gpa),
             .win_history = .init(gpa),
             .apps = .empty(gpa),
@@ -122,7 +106,7 @@ pub const Daemon = struct {
         try self.ws_history.load(saved, self.names);
         try self.ws_history.visit(self.current, self.names);
         self.saveWorkspaceHistory();
-        const active = self.wm.activeWindow();
+        const active = self.desktop.activeWindow();
         if (active != 0) try self.win_history.focus(active);
 
         const saved_apps = try self.app_state_file.read(gpa);
@@ -136,8 +120,7 @@ pub const Daemon = struct {
     fn deinit(self: *Daemon) void {
         self.closeMode();
         self.ui.deinit();
-        self.forgetCreated();
-        xwm.freeNames(self.gpa, self.names);
+        desktop_mod.freeNames(self.gpa, self.names);
         self.ws_history.deinit();
         self.win_history.deinit();
         self.apps.deinit();
@@ -149,16 +132,12 @@ pub const Daemon = struct {
     }
 
     fn loop(self: *Daemon) !void {
-        const xfd = c.XConnectionNumber(self.wm.dpy);
         while (true) {
-            while (c.XPending(self.wm.dpy) > 0) {
-                var ev: c.XEvent = undefined;
-                _ = c.XNextEvent(self.wm.dpy, &ev);
-                if (c.XFilterEvent(&ev, c.None) != 0) continue;
-                self.handleX(&ev) catch |err| log.err("handling X event: {t}", .{err});
+            while (events.next(self.desktop, &self.ui.popup)) |event| {
+                self.handleEvent(event) catch |err| log.err("handling {t}: {t}", .{ event, err });
             }
             var fds = [_]c.struct_pollfd{
-                .{ .fd = xfd, .events = c.POLLIN, .revents = 0 },
+                .{ .fd = self.desktop.fd(), .events = c.POLLIN, .revents = 0 },
                 .{ .fd = self.listen_fd, .events = c.POLLIN, .revents = 0 },
                 .{ .fd = stop_pipe[0], .events = c.POLLIN, .revents = 0 },
                 // poll() ignores it if it's -1.
@@ -169,7 +148,7 @@ pub const Daemon = struct {
                 return error.PollFailed;
             }
             if (fds[2].revents != 0) return;
-            if (fds[0].revents & (c.POLLHUP | c.POLLERR) != 0) return error.XConnectionLost;
+            if (fds[0].revents & (c.POLLHUP | c.POLLERR) != 0) return error.DisplayConnectionLost;
             if (fds[1].revents & c.POLLIN != 0) self.accept();
             if (fds[3].revents & c.POLLIN != 0 and self.app_watcher.drain()) self.rescan_at = sys.nowMs() + rescan_delay_ms;
             // Requests and key presses come first.
@@ -199,7 +178,7 @@ pub const Daemon = struct {
             .toggle => {
                 self.closeMode();
                 if (self.ws_history.previous()) |prev| {
-                    if (prev < self.names.len) self.wm.switchWorkspace(prev, c.CurrentTime);
+                    if (prev < self.names.len) self.desktop.switchWorkspace(prev);
                 }
             },
             .jump => try self.openMode(.jump),
@@ -209,78 +188,37 @@ pub const Daemon = struct {
         }
     }
 
-    // ---- X events ------------------------------------------------------
-
-    fn handleX(self: *Daemon, ev: *c.XEvent) !void {
-        switch (ev.type) {
-            c.PropertyNotify => if (ev.xproperty.window == self.wm.root) try self.rootChanged(ev.xproperty.atom),
-            c.KeyPress => if (self.mode != null) {
-                trace.begin("key");
-                try self.keyPressed(&ev.xkey);
-                if (self.mode != null) trace.drawn(self.wm.dpy);
+    fn handleEvent(self: *Daemon, event: Event) !void {
+        switch (event) {
+            .workspace_switched => {
+                self.current = self.desktop.currentWorkspace();
+                try self.ws_history.visit(self.current, self.names);
+                self.saveWorkspaceHistory();
             },
-            c.Expose => if (ev.xexpose.count == 0) {
+            .workspaces_changed => {
+                const names = try self.desktop.workspaceNames(self.gpa);
+                desktop_mod.freeNames(self.gpa, self.names);
+                self.names = names;
+                try self.ws_history.namesChanged(self.names);
+                self.saveWorkspaceHistory();
+            },
+            .window_focused => |id| try self.win_history.focus(id),
+            .windows_changed => {
+                const ids = try self.desktop.clientList(self.gpa);
+                defer self.gpa.free(ids);
+                self.win_history.retain(ids);
+            },
+            .key => |press| if (self.mode != null) {
+                trace.begin("key");
+                try self.keyPressed(press);
+                if (self.mode != null) self.drawn();
+            },
+            .redraw => {
                 self.ui.invalidate();
                 self.render();
             },
-            c.ButtonPress => if (self.mode != null and self.ui.isOutside(&ev.xbutton)) self.closeMode(),
-            c.FocusOut => if (self.mode != null and ev.xfocus.mode == c.NotifyNormal and ev.xfocus.detail != c.NotifyInferior) self.closeMode(),
-            else => {},
+            .dismissed => self.closeMode(),
         }
-    }
-
-    fn rootChanged(self: *Daemon, atom: c.Atom) !void {
-        const a = self.wm.atoms;
-        if (atom == a._NET_CURRENT_DESKTOP) {
-            self.current = self.wm.currentWorkspace();
-            try self.ws_history.visit(self.current, self.names);
-            self.saveWorkspaceHistory();
-        } else if (atom == a._NET_DESKTOP_NAMES or atom == a._NET_NUMBER_OF_DESKTOPS) {
-            const names = try self.wm.workspaceNames(self.gpa);
-            xwm.freeNames(self.gpa, self.names);
-            self.names = names;
-            try self.ws_history.namesChanged(self.names);
-            self.saveWorkspaceHistory();
-            self.settleCreated(atom == a._NET_DESKTOP_NAMES);
-        } else if (atom == a._NET_ACTIVE_WINDOW) {
-            const id = self.wm.activeWindow();
-            if (id != 0 and id != self.ui.win) try self.win_history.focus(id);
-        } else if (atom == a._NET_CLIENT_LIST) {
-            const ids = try self.wm.clientList(self.gpa);
-            defer self.gpa.free(ids);
-            self.win_history.retain(ids);
-        }
-    }
-
-    /// Switches to the Workspace being created once it exists, and names it.
-    fn settleCreated(self: *Daemon, names_changed: bool) void {
-        const made = if (self.created) |*m| m else return;
-        if (sys.nowMs() > made.until) {
-            if (!made.switched) log.warn("the new Workspace \"{s}\" never appeared", .{made.name});
-            return self.forgetCreated();
-        }
-        if (made.index >= self.names.len) return;
-        if (!made.switched) {
-            made.switched = true;
-            self.wm.switchWorkspace(made.index, c.CurrentTime);
-        }
-        // xfconf was given the name already, which will change the names.
-        if (made.via == .xfconf and !names_changed) return;
-        if (made.namings_left == 0 or std.mem.eql(u8, self.names[made.index], made.name)) return;
-        made.namings_left -= 1;
-        self.nameCreated();
-    }
-
-    fn nameCreated(self: *Daemon) void {
-        const made = self.created orelse return;
-        self.wm.nameWorkspace(self.gpa, made.via, self.names, made.index, made.name) catch |err| {
-            log.err("naming a new Workspace: {t}", .{err});
-        };
-    }
-
-    fn forgetCreated(self: *Daemon) void {
-        if (self.created) |made| self.gpa.free(made.name);
-        self.created = null;
     }
 
     fn saveWorkspaceHistory(self: *Daemon) void {
@@ -327,29 +265,28 @@ pub const Daemon = struct {
             // then close the new Mode.
             m.query.clearRetainingCapacity();
             try self.replaceMode(kind);
-            return trace.drawn(self.wm.dpy);
+            return self.drawn();
         }
 
         self.mode = .init(self.gpa, kind);
         errdefer self.closeMode();
         try self.fillMode(&self.mode.?);
 
-        const monitor = ui_mod.chooseMonitor(self.wm.dpy, self.wm.root, self.wm.activeWindow());
-        if (!self.ui.show(monitor, c.CurrentTime, self.mode.?.rows.items.len)) {
+        if (!self.ui.show(self.desktop.activeWindow(), self.mode.?.rows.items.len)) {
             log.err("could not grab the keyboard", .{});
             self.closeMode();
             return;
         }
         self.render();
-        trace.drawn(self.wm.dpy);
+        self.drawn();
     }
 
     fn fillMode(self: *Daemon, m: *Mode) !void {
         try m.fill(.{
             .names = self.names,
             .ws_history = &self.ws_history,
-            // Launch Mode needs nothing from the X server.
-            .windows = if (m.kind == .launch) &.{} else try self.wm.windows(m.arena.allocator(), self.ui.win),
+            // Launch Mode needs nothing from the desktop.
+            .windows = if (m.kind == .launch) &.{} else try self.desktop.windows(m.arena.allocator()),
             .win_history = &self.win_history,
             .apps = &self.app_rows,
         });
@@ -363,6 +300,13 @@ pub const Daemon = struct {
         }
     }
 
+    /// Ends the timing of what `trace` began, if it did.
+    fn drawn(self: *Daemon) void {
+        if (!trace.pending()) return;
+        self.ui.popup.finishDrawing();
+        trace.end();
+    }
+
     fn render(self: *Daemon) void {
         const m = &(self.mode orelse return);
         self.ui.render(m.kind.prompt(), m.query.items, m.rows.items, m.shown, m.selection);
@@ -374,9 +318,9 @@ pub const Daemon = struct {
         self.render();
     }
 
-    fn keyPressed(self: *Daemon, ev: *c.XKeyEvent) !void {
+    fn keyPressed(self: *Daemon, press: KeyPress) !void {
         const m = &(self.mode orelse return);
-        switch (self.ui.key(ev, &m.query, self.gpa)) {
+        switch (ui_mod.interpret(press, &m.query, self.gpa)) {
             .none => {},
             .edited => {
                 try m.filter();
@@ -391,7 +335,7 @@ pub const Daemon = struct {
             .page_down => self.move(self.page()),
             .page_up => self.move(-self.page()),
             .cancel => self.closeMode(),
-            .accept => self.acceptSelection(ev.time),
+            .accept => self.acceptSelection(),
             .accept_create => self.createFromQuery(),
         }
     }
@@ -430,40 +374,31 @@ pub const Daemon = struct {
     /// Shift+Enter in Jump or Workspace Mode: a new Workspace named after the query.
     fn createFromQuery(self: *Daemon) void {
         const m = &(self.mode orelse return);
-        if (m.kind == .windows or m.kind == .launch) return self.acceptSelection(c.CurrentTime);
+        if (m.kind == .windows or m.kind == .launch) return self.acceptSelection();
         const name = std.mem.trim(u8, m.query.items, " ");
         if (name.len == 0) return;
         // The query goes when the Mode closes.
         const owned = self.gpa.dupe(u8, name) catch return;
-        self.forgetCreated();
-        const new_index: u32 = @intCast(self.names.len);
+        defer self.gpa.free(owned);
         self.closeMode();
-        const via = self.wm.addWorkspace(self.gpa) catch |err| {
-            log.err("creating Workspace: {t}", .{err});
-            self.gpa.free(owned);
-            return;
-        };
-        self.created = .{ .index = new_index, .name = owned, .via = via, .until = 0 };
-        if (via == .xfconf) self.nameCreated();
-        // From now, as xfconf-query can be slow.
-        self.created.?.until = sys.nowMs() + Created.window_ms;
+        self.desktop.createWorkspace(owned) catch |err| log.err("creating Workspace: {t}", .{err});
     }
 
-    fn acceptSelection(self: *Daemon, time: c.Time) void {
+    fn acceptSelection(self: *Daemon) void {
         const m = &(self.mode orelse return);
         const target = m.selected() orelse return;
         self.closeMode();
         switch (target) {
             .heading => {},
             .workspace => |idx| {
-                if (idx != self.current and idx < self.names.len) self.wm.switchWorkspace(idx, time);
+                if (idx != self.current and idx < self.names.len) self.desktop.switchWorkspace(idx);
             },
             .window => |w| {
-                if (!self.wm.windowExists(self.gpa, w.id)) return;
-                if (w.workspace != xwm.sticky and w.workspace != self.current) {
-                    self.wm.switchWorkspace(w.workspace, time);
+                if (!self.desktop.windowExists(w.id)) return;
+                if (w.workspace != core.Window.sticky and w.workspace != self.current) {
+                    self.desktop.switchWorkspace(w.workspace);
                 }
-                self.wm.activateWindow(w.id, time);
+                self.desktop.activateWindow(w.id);
             },
             .app => |app| {
                 apps_mod.launch(app.path) catch |err| return log.err("launching {s}: {t}", .{ app.id, err });
