@@ -77,7 +77,7 @@ class Daemon(session.Daemon):
         before = len(self.lines())
         self.request("jump")
         wait_for("jump to open", lambda: len(self.lines()) > before)
-        modes = ("workspaces", "windows", "launch", "jump")
+        modes = ("workspaces", "launch", "windows", "jump")
         keys(*["Right"] * len(modes))
         wait_for("rotate frames", lambda: len(self.lines()) >= before + 1 + len(modes))
         keys("Escape")

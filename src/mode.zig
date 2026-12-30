@@ -12,8 +12,8 @@ const Allocator = std.mem.Allocator;
 pub const Kind = enum {
     jump,
     workspaces,
-    windows,
     launch,
+    windows,
 
     pub fn next(self: Kind) Kind {
         return self.step(1);
@@ -524,7 +524,7 @@ test "moving skips headings and stops at the ends" {
 
 test "rotating forwards visits every Mode, and backwards undoes it" {
     var kind: Kind = .jump;
-    for ([_]Kind{ .workspaces, .windows, .launch, .jump }) |want| {
+    for ([_]Kind{ .workspaces, .launch, .windows, .jump }) |want| {
         try testing.expectEqual(kind, want.previous());
         kind = kind.next();
         try testing.expectEqual(want, kind);

@@ -764,7 +764,7 @@ def test_rotate(d):
     for name in ("fione", "fitwo"):
         d.install(name)
     d.restart()
-    modes = ("jump", "workspaces", "windows", "launch")
+    modes = ("jump", "workspaces", "launch", "windows")
 
     def direct(command, query):
         d.open(command)
@@ -796,9 +796,9 @@ def test_rotate(d):
             d.escape()
 
     d.open("windows")
-    d.type("Right")
+    d.type("Left")
     shows("rotating from another Mode", "launch", "")
-    d.type("Left", "f", "i")
+    d.type("Right", "f", "i")
     shows("typing after rotating", "windows", "fi")
     d.type("BackSpace", "BackSpace")
     shows("BackSpace that empties the query", "windows", "")
@@ -818,7 +818,7 @@ def test_rotate(d):
     d.open("jump")
     shows("a request for Jump Mode after rotating", "jump", "")
     d.type(*"fione")
-    d.type("Left")
+    d.type("Left", "Left")
     count = len(workspaces()[0])
     d.accept("shift+Return")
     check("Shift+Enter in Launch Mode Launches", ran("fione"))
